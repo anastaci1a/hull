@@ -19,6 +19,8 @@ description: Install the Steer structure and docs ratchet in a Git project or gu
 
 5. Review the baseline findings. Init records existing violations and succeeds. A malformed map fails validation before the score is written. Copy template/steer.yml into .github/workflows/steer.yml or place its job in the project's approved workflow. Run init again with the workflow in place, then commit the map, score, scorer, and workflow together.
 
+In Steer itself, skip the scorer copy. Use `scorer/steer.mjs` for local commands, the installed Action, and any Git hook. For local commands, export `NODE_PATH="$PWD/.steer/node_modules"` after installing Marked.
+
 ## Change a project with Steer
 
 1. Open .steer/map.toml before editing. Identify the one existing owner of the behavior and extend it. Update the map first when the design changes ownership. Keep commands and config keys under one owner.
