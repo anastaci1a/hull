@@ -23,7 +23,7 @@ In Steer itself, skip the scorer copy. Use `scorer/steer.mjs` for local commands
 
 ## Change a project with Steer
 
-1. Open .steer/map.toml before editing. Identify the one existing owner of the behavior and extend it. Update the map first when the design changes ownership. Keep commands and config keys under one owner.
+1. Open .steer/map.toml and extend the existing owner. Update the map before changing ownership. Give each command and config key one owner.
 2. Update the component page when its contract changes. To opt in to freshness, put a block list of root-relative file paths in its front matter. Quote paths containing YAML punctuation with double quotes.
 
    ```yaml
