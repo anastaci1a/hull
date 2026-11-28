@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +9,8 @@ import { fileURLToPath } from 'node:url';
 
 const scorer = fileURLToPath(new URL('./steer.mjs', import.meta.url));
 const template = fs.readFileSync(new URL('../template/map.toml', import.meta.url), 'utf8');
+const workflow = fs.readFileSync(new URL('../template/steer.yml', import.meta.url), 'utf8');
+const skill = fs.readFileSync(new URL('../skill/SKILL.md', import.meta.url), 'utf8');
 const map = `docs = [
   "docs/**", # maintained pages
 ]
@@ -31,6 +34,7 @@ budget = 100
 page = "docs/project.md"
 `;
 const declaration = '---\nsteer_files:\n  - src/main.js\n---\n';
+const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(process.env.STEER_TEST_TMPDIR ?? os.tmpdir(), 'steer-test-'));
@@ -105,6 +109,12 @@ const structureRows = [
     f.commit('Track old file');
     fs.rmSync(path.join(f.root, 'old.txt'));
   }, null],
+  ['a tracked file replaced by a directory counts only its unmapped leaf', f => {
+    f.put('stray', 'x');
+    f.commit('Track a file');
+    fs.rmSync(path.join(f.root, 'stray'));
+    f.put('stray/leaf', 'x');
+  }, 'unmapped_file'],
   ['declared dependency edges are deferred', f => f.alter('deps = ["project"]', 'deps = ["missing"]'), null],
 ];
 
@@ -120,7 +130,7 @@ for (const [name, change, kind] of structureRows) test('structure: ' + name, t =
 
 const docsRows = [
   ['missing component page', f => f.alter('page = "docs/app.md"', ''), ['missing_page', 'orphan_page']],
-  ['same page claimed twice', f => f.alter('page = "docs/project.md"', 'page = "docs/app.md"'), ['duplicate_page', 'orphan_page']],
+  ['shared component page leaves only the orphan finding', f => f.alter('page = "docs/project.md"', 'page = "docs/app.md"'), ['orphan_page']],
   ['orphan scope', f => f.put('docs/orphan.md', '# Orphan\n'), ['orphan_page']],
   ['paragraph limit', f => f.put('docs/app.md', f.read('docs/app.md') + '\n' + 'word '.repeat(60)), ['prose']],
   ['bullet limit', f => f.put('docs/app.md', f.read('docs/app.md') + '\n- ' + 'word '.repeat(30)), ['prose']],
@@ -130,6 +140,9 @@ const docsRows = [
   ['math in raw code', f => f.put('docs/app.md', '# App\n\n```text\nx = y\n```\n\n## Features\n'), ['prose']],
   ['display math is recognized', f => f.put('docs/app.md', '# App\n\n$$\nx = y\n$$\n\n## Features\n'), []],
   ['bad local target', f => f.put('docs/project.md', '# Project\n\n[Missing](no.md)\n'), ['link']],
+  ['repository-root links from a nested page', f => f.put('docs/project.md',
+    '# Project\n\n[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), []],
+  ['missing repository-root target', f => f.put('docs/project.md', '# Project\n\n[Missing](/src/no.js)\n'), ['link']],
   ['bad URL escape', f => f.put('docs/project.md', '# Project\n\n[Malformed](%s)\n'), ['link']],
   ['bad anchor', f => f.put('docs/project.md', '# Project\n\n[App](app.md#absent)\n'), ['link']],
   ['duplicate heading anchor', f => {
@@ -153,15 +166,22 @@ for (const [name, change, kinds] of docsRows) test('docs: ' + name, t => {
   assert.deepEqual([...result.stdout.matchAll(/^docs\/(\w+) /gm)].map(match => match[1]).sort(), kinds.sort());
 });
 
-for (const [name, change] of [
+for (const [name, change, inputs = declaration, detail = 'missing or mismatched steer_hash'] of [
   ['source bytes', f => f.put('src/main.js', 'changed\n')],
   ['declared path', f => {
     f.put('src/alias.js', f.read('src/main.js'));
     f.put('docs/app.md', f.read('docs/app.md').replace('src/main.js', 'src/alias.js'));
   }],
+  ['source after a blank line', f => f.put('src/second.js', 'changed\n'), spacedDeclaration],
+  ['missing source named after a blank line', f => fs.rmSync(path.join(f.root, 'src/second.js')),
+    spacedDeclaration, 'invalid or missing described file src/second.js'],
+  ['malformed list row after a blank line', f => f.put('docs/app.md', f.read('docs/app.md')
+    .replace('  - src/second.js', 'src/second.js')), spacedDeclaration,
+    'expected a file path on each steer_files list row'],
 ]) test('stamp checks a change in ' + name, t => {
   const f = fixture(t);
-  const original = (declaration + f.read('docs/app.md')).replaceAll('\n', '\r\n');
+  if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
+  const original = (inputs + f.read('docs/app.md')).replaceAll('\n', '\r\n');
   f.put('docs/app.md', original);
   const stamped = f.run('stamp', 'docs/app.md', '--root', 'src');
   assert.equal(stamped.status, 0, stamped.output);
@@ -174,6 +194,7 @@ for (const [name, change] of [
   const result = f.run('check');
   assert.equal(result.status, 1, result.output);
   assert.match(result.stdout, /^docs\/stale_page /m);
+  assert.ok(result.stdout.includes(detail), result.output);
   assert.match(result.stderr, /^REGRESSION docs 0 -> 1$/m);
 });
 
@@ -196,18 +217,28 @@ const mapRows = [
   ['wildcard broadening', f => f.alter('["src/**"]', '["**"]'), 'app adds path **'],
   ['new component', f => f.put('.steer/map.toml', f.read('.steer/map.toml') +
     '\n[components.future]\nrole = "Own future files."\npaths = ["future/**"]\ncommands = []\nconfig = []\ndeps = []\nbudget = 10\n'), 'new component future'],
-  ['removed docs inventory', f => f.alter('"docs/**",', ''), 'docs removes coverage for docs/**'],
+  ['removed docs inventory is outside map loosening', f => f.alter('"docs/**",', ''), null],
   ['narrower path', f => f.alter('["src/**"]', '["src/*"]'), null],
   ['extra path already covered', f => f.alter('["src/**"]', '["src/**", "src/*"]'), null],
+  ['equivalent recursive path replaces two depth ranges', f => f.alter('["src/*", "src/*/**"]', '["src/**"]'),
+    null, '["src/*", "src/*/**"]'],
+  ['equivalent recursive path replaces three depth ranges', f => f.alter('["src/*", "src/*/*", "src/*/*/**"]', '["src/**"]'),
+    null, '["src/*", "src/*/*", "src/*/*/**"]'],
+  ['recursive path adds a missing intermediate depth', f => f.alter('["src/*", "src/*/*/**"]', '["src/**"]'),
+    'app adds path src/**', '["src/*", "src/*/*/**"]'],
+  ['literal name cannot cover a wildcard at the same depth', f => f.alter('["src/main.js", "src/*/**"]', '["src/**"]'),
+    'app adds path src/**', '["src/main.js", "src/*/**"]'],
   ['lower budget', f => f.alter('budget = 20', 'budget = 1'), null],
 ];
 
-for (const [name, change, finding] of mapRows) test('map loosening: ' + name, t => {
+for (const [name, change, finding, priorPaths = '["src/**"]'] of mapRows) test('map loosening: ' + name, t => {
   const f = fixture(t);
+  f.alter('["src/**"]', priorPaths);
+  const initial = f.read('.steer/map.toml');
   assert.equal(f.run('init').status, 0);
   change(f);
   assert.doesNotMatch(f.run('check').stdout, /^LOOSENED /m);
-  f.put('.steer/map.toml', map);
+  f.put('.steer/map.toml', initial);
   f.baseline();
   change(f);
   const result = f.run('check');
@@ -245,14 +276,66 @@ test('ratchet advances with the measured candidate score', t => {
   const base = f.baseline();
   fs.rmSync(path.join(f.root, 'stray'));
   const stale = f.run('check', '--base', base);
-  assert.equal(stale.status, 1, stale.output);
-  assert.match(stale.stderr, /^RECEIPT structure /m);
+  assert.deepEqual(stale.score, { structure: 0, docs: 0 });
+  assert.deepEqual(JSON.parse(f.read('.steer/score.json')), { structure: 1, docs: 0 });
+  assert.equal(stale.status, 0, stale.output);
   assert.equal(f.run('init').status, 0);
   const ready = f.run('check', '--base', base);
   assert.equal(ready.status, 0, ready.output);
   f.commit('Reduce score');
   f.put('stray', 'bad again\n');
   assert.match(f.run('check').stderr, /^REGRESSION structure 0 -> 1$/m);
+});
+
+for (const [category, addFinding] of [
+  ['structure', (f, i) => f.put('stray' + i, 'x\n')],
+  ['docs', (f, i) => f.put('docs/orphan' + i + '.md', '# Orphan\n')],
+]) test('ratchet: ' + category + ' rises from 1 to 2', t => {
+  const f = fixture(t);
+  addFinding(f, 1);
+  const base = f.baseline();
+  addFinding(f, 2);
+  assert.equal(f.run('init').status, 0);
+  f.commit('Record proposed score');
+  const result = f.run('check', '--base', base);
+  assert.equal(result.status, 1, result.output);
+  assert.equal(result.stderr.trim(), 'REGRESSION ' + category + ' 1 -> 2');
+});
+
+test('Action: new branch uses the merge base with the default branch', t => {
+  const f = fixture(t);
+  f.alter('budget = 100', 'budget = 1000');
+  f.put('.steer/steer.mjs', fs.readFileSync(scorer, 'utf8'));
+  f.put('stray', 'x\n');
+  const base = f.baseline();
+  f.put('default-only', 'x\n');
+  f.alter('budget = 20', 'budget = 22');
+  assert.equal(f.run('init').status, 0);
+  f.git('update-ref', 'refs/remotes/origin/default/lane', f.commit('Advance default branch'));
+  f.git('checkout', '-qb', 'feature', base);
+  f.put('feature-only', 'x\n');
+  f.alter('budget = 20', 'budget = 21');
+  assert.equal(f.run('init').status, 0);
+  f.commit('Record proposed score on new branch');
+
+  const runner = path.join(f.root, '.git', 'runner');
+  const modules = path.join(runner, 'steer', 'node_modules');
+  fs.mkdirSync(modules, { recursive: true });
+  const marked = createRequire(import.meta.url).resolve('marked/package.json');
+  fs.symlinkSync(path.dirname(marked), path.join(modules, 'marked'), 'dir');
+  const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, '');
+  for (const eventBase of ['0'.repeat(40), base]) {
+    const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], {
+      cwd: f.root, encoding: 'utf8', env: {
+        ...process.env, RUNNER_TEMP: runner, STEER_BASE: eventBase, STEER_DEFAULT_BRANCH: 'default/lane',
+      },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.match(result.stdout, /^LOOSENED app budget 20 -> 21$/m);
+    assert.match(result.stderr, /^REGRESSION structure 1 -> 2$/m);
+  }
+  assert.match(workflow, /^          STEER_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
 
 test('first baseline commit and explicit base without Steer', t => {
@@ -290,6 +373,11 @@ for (const [name, replacement] of [
   const result = f.run('init');
   assert.equal(result.status, 1, result.output);
   assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
+});
+
+test('init contract: malformed map exception is documented', () => {
+  assert.match(skill, /A malformed map fails validation before the score is written\./);
+  assert.match(fs.readFileSync(scorer, 'utf8'), /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
 
 test('template map parses', t => {

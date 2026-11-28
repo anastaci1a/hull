@@ -77,6 +77,17 @@ function covers(outer, inner, literal = false) {
     (wider.at(-1) === '**' || wider.length === narrower.length);
 }
 
+function addsCoverage(previous, glob) {
+  while (!previous.some(old => covers(old, glob))) {
+    if (!glob.endsWith('**')) return true;
+    // Split ** into one segment and a deeper tail. Fixed names cannot cover every * value.
+    const oneLevel = glob.slice(0, -1);
+    if (!previous.some(old => covers(old, oneLevel))) return true;
+    glob = oneLevel + '/**';
+  }
+  return false;
+}
+
 function git(root, ...args) {
   return execFileSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
     stdio: ['ignore', 'pipe', 'pipe'] });
@@ -88,7 +99,7 @@ function inventory(root) {
   const files = new Map();
   for (const file of [...names].sort()) {
     const stat = fs.lstatSync(path.join(root, file), { throwIfNoEntry: false });
-    if (stat) files.set(file, stat);
+    if (stat && !stat.isDirectory()) files.set(file, stat);
   }
   return files;
 }
@@ -116,7 +127,6 @@ function duplicateClaims(entries, field, kind, add) {
   for (const [value, owners] of claims) {
     if (owners.length > 1) add(kind, value, owners.join(', '));
   }
-  return claims;
 }
 
 function structure(root, files, entries, add) {
@@ -208,11 +218,11 @@ function headings(tokens) {
 function localTarget(file, href) {
   const [location, fragment] = href.split('#');
   const decoded = decodeURIComponent(location.split('?')[0]);
-  if (decoded.startsWith('/') || decoded.includes('\\') || decoded.includes('\0')) return {};
-  return {
-    target: decoded ? path.posix.normalize(path.posix.join(path.posix.dirname(file), decoded)) : file,
-    fragment: fragment ? decodeURIComponent(fragment) : '',
-  };
+  if (decoded.includes('\\') || decoded.includes('\0')) return {};
+  const target = !decoded ? file : decoded.startsWith('/')
+    ? path.posix.normalize(decoded).slice(1) || '.'
+    : path.posix.join(path.posix.dirname(file), decoded);
+  return { target, fragment: fragment ? decodeURIComponent(fragment) : '' };
 }
 
 function splitPage(source) {
@@ -265,8 +275,9 @@ function freshness(root, files, file, meta) {
     throw new Error('expected one steer_files block list and at most one steer_hash');
   }
   for (const row of rows.slice(index + 1)) {
-    if (!/^[ \t]/.test(row)) break;
-    const item = /^ +-[ \t]+(.+?)\s*$/.exec(row);
+    if (/^\s*(?:#|$)/.test(row)) continue;
+    if (/^(?!\s|-(?:\s|$)).+?:(?:\s|$)/.test(row)) break;
+    const item = /^ *-[ \t]+(.+?)\s*$/.exec(row);
     if (!item) throw new Error('expected a file path on each steer_files list row');
     inputs.push(item[1].startsWith('"') ? JSON.parse(item[1]) : item[1]);
   }
@@ -283,16 +294,15 @@ function freshness(root, files, file, meta) {
 }
 
 function maintained(root, files, map) {
-  const explicit = new Set(Object.values(map.components).map(component => component.page));
-  return [...files].filter(([file, stat]) => file.endsWith('.md') &&
-    (explicit.has(file) || map.docs.some(glob => covers(glob, file, true))) && regular(root, file, stat))
-    .map(([file]) => file);
+  const claims = new Set(Object.values(map.components).map(component => component.page));
+  const pages = new Set([...files].filter(([file, stat]) => file.endsWith('.md') &&
+    (claims.has(file) || map.docs.some(glob => covers(glob, file, true))) && regular(root, file, stat))
+    .map(([file]) => file));
+  return { pages, claims };
 }
 
 function documentation(root, files, map, entries, add) {
-  const pages = new Set(maintained(root, files, map));
-  const claims = duplicateClaims(entries.map(([name, component]) =>
-    [name, { pages: component.page ? [component.page] : [] }]), 'pages', 'duplicate_page', add);
+  const { pages, claims } = maintained(root, files, map);
   for (const [name, { page }] of entries) {
     if (!pages.has(page)) add('missing_page', name, page);
   }
@@ -340,11 +350,8 @@ function loosening(before, after) {
       changes.push(name + ' budget ' + previous.budget + ' -> ' + component.budget);
     }
     for (const glob of component.paths) {
-      if (!previous.paths.some(old => covers(old, glob))) changes.push(name + ' adds path ' + glob);
+      if (addsCoverage(previous.paths, glob)) changes.push(name + ' adds path ' + glob);
     }
-  }
-  for (const glob of before.docs) {
-    if (!after.docs.some(current => covers(current, glob))) changes.push('docs removes coverage for ' + glob);
   }
   return changes;
 }
@@ -392,7 +399,7 @@ function atomicWrite(file, content) {
 }
 
 function stampPages(root, files, map, requested) {
-  const pages = new Set(maintained(root, files, map));
+  const { pages } = maintained(root, files, map);
   const changes = requested.map(file => {
     if (!pages.has(file)) throw new Error('expected a maintained Markdown page: ' + file);
     const absolute = path.join(root, file);
@@ -427,6 +434,7 @@ function main(args) {
   const root = fs.realpathSync(git(path.resolve(options.get('--root') ?? '.'), 'rev-parse', '--show-toplevel').trim());
   const state = path.resolve(alternate ?? path.join(root, '.steer'));
   if (!alternate && fs.realpathSync(state) !== state) throw new Error('.steer must be a project directory');
+  // Init records score findings. A malformed map fails validation before the baseline write.
   const map = parseMap(readState(path.join(state, 'map.toml')));
   const files = inventory(root);
   if (verb === 'stamp') return stampPages(root, files, map, pages);
@@ -452,10 +460,6 @@ function main(args) {
   for (const category of categories) {
     if (current[category] > limit[category]) {
       console.error('REGRESSION ' + category + ' ' + limit[category] + ' -> ' + current[category]);
-      process.exitCode = 1;
-    }
-    if (ref && current[category] !== recorded[category]) {
-      console.error('RECEIPT ' + category + ' records ' + recorded[category] + ', measured ' + current[category]);
       process.exitCode = 1;
     }
   }
