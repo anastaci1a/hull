@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -28,6 +29,7 @@ const relative = file => typeof file === 'string' && !/[\x00-\x1f\\]/.test(file)
   file.split('/').every(piece => piece && piece !== '.' && piece !== '..');
 const pattern = value => relative(value) && value.split('/').every((piece, index, pieces) =>
   !piece.includes('*') || piece === '*' || (piece === '**' && index === pieces.length - 1));
+const pathList = value => textList(value) && value.every(pattern);
 
 function parseMap(source, migration) {
   let input = source.replace(/\r\n/g, '\n').replace(
@@ -47,27 +49,21 @@ function parseMap(source, migration) {
     }
     input = input.slice(match.length).trimStart();
   }
-  if (Object.keys(top).length !== 1 || !textList(top.docs) || !top.docs.every(pattern)) {
-    throw new Error('map needs a top-level docs array of path patterns');
-  }
-  if (Object.keys(components).length === 0) throw new Error('map needs at least one component');
+  assert(Object.keys(top).length === 1 && pathList(top.docs), 'map needs a top-level docs array of path patterns');
+  assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields];
   const fields = ['role', 'paths', 'budget', 'page', 'production', 'tests', ...lists];
   for (const [name, component] of Object.entries(components)) {
     const { role, paths, budget, page } = component;
-    if (Object.keys(component).some(key => !fields.includes(key)) ||
-        !textList([role]) || !textList(paths) || !paths.length || !paths.every(pattern) ||
-        (!migration && !/^[a-z][a-z0-9-]*$/.test(role)) || !count(budget) ||
-        lists.some(key => Object.hasOwn(component, key) && !textList(component[key])) ||
-        (page !== undefined && (!relative(page) || !page.endsWith('.md')))) {
-      throw new Error('invalid map fields for component ' + name);
-    }
+    assert(Object.keys(component).every(key => fields.includes(key)) &&
+      textList([role]) && (migration || /^[a-z][a-z0-9-]*$/.test(role)) &&
+      pathList(paths) && paths.length && count(budget) &&
+      lists.every(key => !Object.hasOwn(component, key) || textList(component[key])) &&
+      (page === undefined || (relative(page) && page.endsWith('.md'))), 'invalid map fields for component ' + name);
     for (const field of ['production', 'tests']) {
       if (migration) component[field] ??= migration[name]?.[field] ?? [];
-      if (!textList(component[field]) ||
-          component[field].some(glob => !pattern(glob) || (!migration && addsCoverage(paths, glob)))) {
-        throw new Error('invalid ' + field + ' paths for component ' + name);
-      }
+      assert(pathList(component[field]) && (migration || !component[field].some(glob => addsCoverage(paths, glob))),
+        'invalid ' + field + ' paths for component ' + name);
     }
   }
   return { docs: top.docs, components };
@@ -100,16 +96,18 @@ const gitRead = (root, args, encoding, input) => execFileSync('git', args, {
 });
 
 function inventory(root, tree) {
-  if (tree) return gitInventory(root, tree);
-  const tracked = git(root, 'ls-files', '-z', '--stage').split('\0').filter(Boolean);
-  const untracked = git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0');
-  const names = new Set(untracked);
-  const files = new Map();
-  for (const row of tracked) {
-    const file = row.slice(row.indexOf('\t') + 1);
-    if (row.startsWith('160000 ')) files.set(file, { gitlink: row.split(' ')[1] });
-    names.add(file);
+  const listing = tree ? git(root, 'ls-tree', '-rz', tree) : git(root, 'ls-files', '-z', '--stage');
+  const files = new Map(), blobs = [];
+  for (const row of listing.split('\0').filter(Boolean)) {
+    const tab = row.indexOf('\t'), file = row.slice(tab + 1);
+    const [mode, objectTypeOrId, objectIdOrStage] = row.slice(0, tab).split(' ');
+    const oid = tree ? objectIdOrStage : objectTypeOrId;
+    if (mode === '160000') files.set(file, { gitlink: oid });
+    else blobs.push([mode, oid, file]);
   }
+  if (tree) return readBlobs(root, files, blobs);
+  const names = new Set(git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0'));
+  for (const [, , file] of blobs) names.add(file);
   for (const file of [...names].sort()) {
     if (!file || files.has(file)) continue;
     const absolute = path.join(root, file);
@@ -133,16 +131,17 @@ function lines(bytes) {
   return total;
 }
 function boundaries(entries, components, report) {
-  const claims = new Map(), paths = [];
+  const claims = new Map(), paths = [], exportsByOwner = new Map();
   const duplicate = report('duplicateOwners'), issue = report('structure'), reach = report('reachIns');
   for (const [owner, component] of entries) {
+    if (component.public) exportsByOwner.set(owner, new Set(component.public));
     for (const [kind, values] of [['role', [component.role]], ['command', component.commands],
       ['config', component.config], ['name', component.names]]) for (const value of values ?? []) {
       const key = kind + ':' + value;
-      if (!claims.has(key)) claims.set(key, new Set());
-      const owners = claims.get(key);
+      const owners = claims.get(key) ?? new Set();
       if (owners.has(owner)) issue('duplicate_' + kind, value, 'repeated claim', [owner]);
       owners.add(owner);
+      claims.set(key, owners);
     }
     for (const glob of new Set(component.paths)) {
       for (const [other, prior] of paths) if (other !== owner && pathsAgree(glob, prior, 'overlaps'))
@@ -153,8 +152,6 @@ function boundaries(entries, components, report) {
   for (const [name, owners] of claims) if (owners.size > 1 && !name.startsWith('name:'))
     duplicate('duplicate_' + name.split(':')[0], name, [...owners].join(', '), owners);
   let complete = true;
-  const exportsByOwner = new Map(entries.filter(([, component]) => component.public)
-    .map(([owner, component]) => [owner, new Set(component.public)]));
   function unverified(owner, detail) {
     complete = false;
     issue('unverified_coverage', detail, undefined, [owner]);
@@ -169,10 +166,9 @@ function boundaries(entries, components, report) {
       const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
       if (exported.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
       if (!used.has(name)) continue;
-      const ownerExports = exportsByOwner.get(owner);
       if (!owner) unverified(caller, 'unresolved use ' + name);
       else if (caller !== owner && ((component.deps && !deps.has(owner)) ||
-        (ownerExports && !ownerExports.has(name))))
+        exportsByOwner.get(owner)?.has(name) === false))
         reach('reach_in', [caller, name], 'owner ' + owner, [caller, owner]);
     }
   }
@@ -211,8 +207,8 @@ const slug = text => text.toLowerCase().replace(/<[^>]*>/g, '').replace(/\[([^\]
 const words = text => text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '')
   .trim().split(/\s+/).filter(Boolean).length;
 
-function prose(source, report) {
-  const content = source.replace(/<!--[\s\S]*?-->/g, '');
+function prose(body, tokens, report) {
+  const content = body.replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
   function limit(text, size, label) {
     const length = words(text);
     if (length >= size) report(label + ' has ' + length + ' words: ' + text.slice(0, 70));
@@ -229,7 +225,7 @@ function prose(source, report) {
       }
     }
   }
-  visit(markdown.lexer(content));
+  visit(content === body ? tokens : markdown.lexer(content));
   if (/\x60[^\x60\n]*(?:\s=\s|∈|∇)[^\x60\n]*\x60/.test(content)) report('inline formula needs display LaTeX');
 }
 function references(source, tokens) {
@@ -240,15 +236,9 @@ function references(source, tokens) {
       refs.push({ href, image: tag.startsWith('<img'), alt: /\balt=["']([^"']*)/.exec(tag)?.[1] });
   return refs;
 }
-function headings(tokens) {
-  const ids = new Set(), seen = new Map();
-  for (const token of tokens) {
-    if (token.type !== 'heading') continue;
-    const id = slug(token.text), previous = seen.get(id) || 0;
-    seen.set(id, previous + 1);
-    ids.add(id + (previous ? '-' + previous : ''));
-  }
-  return ids;
+function anchors(headings) {
+  const groups = Map.groupBy(headings, token => slug(token.text));
+  return new Set([...groups].flatMap(([id, group]) => group.map((_, index) => index ? id + '-' + index : id)));
 }
 function splitPage(source) {
   const header = /^(---\r?\n)([\s\S]*?)^(---(?:\r?\n|$))/m.exec(source);
@@ -268,7 +258,7 @@ function resolve(files, dirs, target, depth = 0) {
   }
   if (files.has(target) || dirs.has(target)) return target;
 }
-function docLinks(files, dirs, file, refs, readHeadings, add) {
+function docLinks(files, dirs, file, refs, readPage, add) {
   for (const { href, image, alt } of refs) {
     if (image && !alt?.trim()) add('link', file, 'image lacks description');
     if (/^(?:https?:|mailto:)/.test(href)) continue;
@@ -282,7 +272,7 @@ function docLinks(files, dirs, file, refs, readHeadings, add) {
         : path.posix.join(path.posix.dirname(file), decoded);
       const real = local && resolve(files, dirs, target);
       if (!real) add('link', file, 'missing local target ' + href);
-      else if (anchor && target.endsWith('.md') && !readHeadings(real).has(anchor))
+      else if (anchor && target.endsWith('.md') && !readPage(real).anchors.has(anchor))
         add('link', file, 'missing fragment ' + href);
     } catch {
       add('link', file, 'invalid local link ' + href);
@@ -291,13 +281,12 @@ function docLinks(files, dirs, file, refs, readHeadings, add) {
 }
 function freshness(files, file, meta) {
   const rows = meta.split(/(?<=\n)/);
-  const starts = rows.flatMap((row, index) => /^steer_files[ \t]*:/.test(row) ? [index] : []);
+  const keys = Map.groupBy(rows.keys(), index => /^(steer_files|steer_hash)[ \t]*:/.exec(rows[index])?.[1]);
+  const starts = keys.get('steer_files') ?? [], hashes = keys.get('steer_hash') ?? [];
   if (!starts.length) return null;
-  const hashes = rows.flatMap((row, index) => /^steer_hash[ \t]*:/.test(row) ? [index] : []);
   const index = starts[0], inputs = [];
-  if (starts.length !== 1 || hashes.length > 1 || !/^steer_files:[ \t]*\r?\n$/.test(rows[index])) {
-    throw new Error('expected one steer_files block list and at most one steer_hash');
-  }
+  assert(starts.length === 1 && hashes.length <= 1 && /^steer_files:[ \t]*\r?\n$/.test(rows[index]),
+    'expected one steer_files block list and at most one steer_hash');
   for (const row of rows.slice(index + 1)) {
     if (/^\s*(?:#|$)/.test(row)) continue;
     if (/^(?!\s|-(?:\s|$)).+?:(?:\s|$)/.test(row)) break;
@@ -308,18 +297,15 @@ function freshness(files, file, meta) {
   if (!inputs.length) throw new Error('steer_files requires at least one path');
   const hash = createHash('sha256');
   for (const input of [...new Set(inputs)].sort()) {
-    if (!relative(input) || input === file || !files.get(input)?.bytes) {
-      throw new Error('invalid or missing described file ' + String(input));
-    }
+    assert(relative(input) && input !== file && files.get(input)?.bytes, 'invalid or missing described file ' + input);
     hash.update(JSON.stringify([input, digestOf(files.get(input))]) + '\n');
   }
-  return { hash: hash.digest('hex'), rows, index: hashes[0] ?? rows.length };
+  return { line: 'steer_hash: ' + hash.digest('hex'), rows, index: hashes[0] ?? rows.length };
 }
 function maintained(files, map) {
   const claims = new Set(Object.values(map.components).map(component => component.page));
-  const pages = new Set([...files].filter(([file, { bytes }]) =>
-    bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file)))
-    .map(([file]) => file));
+  const pages = new Set(files.keys().filter(file =>
+    files.get(file).bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file))));
   return { pages, claims };
 }
 function documentation(files, map, entries, add) {
@@ -329,27 +315,25 @@ function documentation(files, map, entries, add) {
   const dirs = new Set(['.']);
   for (const file of files.keys()) for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir))
     dirs.add(dir);
-  function readHeadings(real) {
-    if (!cache.has(real)) {
-      const tokens = files.get(real)?.bytes ? markdown.lexer(splitPage(text(files, real)).body) : [];
-      cache.set(real, headings(tokens));
-    }
-    return cache.get(real);
+  function readPage(file) {
+    if (cache.has(file)) return cache.get(file);
+    const { meta, body } = splitPage(files.get(file)?.bytes?.toString('utf8') ?? '');
+    const tokens = markdown.lexer(body), headings = tokens.filter(token => token.type === 'heading');
+    const page = { meta, body, tokens, headings, anchors: anchors(headings) };
+    cache.set(file, page);
+    return page;
   }
   for (const file of pages) {
     if (!claims.has(file)) add('orphan_page', file);
-    const { meta, body } = splitPage(text(files, file));
-    const tokens = markdown.lexer(body);
-    cache.set(file, headings(tokens));
-    prose(body.replace(/\r\n/g, '\n'), detail => add('prose', file, detail));
-    const hs = tokens.filter(token => token.type === 'heading');
-    if (hs.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
-    for (let i = 1; i < hs.length; i++) if (hs[i].depth > hs[i - 1].depth + 1)
-      add('prose', file, 'skipped heading level: ' + hs[i].text);
-    docLinks(files, dirs, file, references(body, tokens), readHeadings, add);
+    const { meta, body, tokens, headings } = readPage(file);
+    prose(body, tokens, detail => add('prose', file, detail));
+    if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
+    for (let i = 1; i < headings.length; i++) if (headings[i].depth > headings[i - 1].depth + 1)
+      add('prose', file, 'skipped heading level: ' + headings[i].text);
+    docLinks(files, dirs, file, references(body, tokens), readPage, add);
     try {
       const stamp = freshness(files, file, meta);
-      if (stamp && stamp.rows[stamp.index]?.trimEnd() !== 'steer_hash: ' + stamp.hash)
+      if (stamp && stamp.rows[stamp.index]?.trimEnd() !== stamp.line)
         add('stale_page', file, 'missing or mismatched steer_hash');
     } catch (error) {
       add('stale_page', file, error.message);
@@ -361,8 +345,9 @@ function* loosening(before, after, notes, inputsChanged) {
   const prior = Object.values(before.components);
   const priorPaths = prior.flatMap(component => component.paths);
   const budget = components => components.reduce((total, component) => total + component.budget, 0);
+  const added = (globs, baseline) => globs.filter(glob => addsCoverage(baseline, glob));
   if (budget(Object.values(after.components)) > budget(prior)) yield 'total budget grows';
-  for (const glob of before.docs) if (addsCoverage(after.docs, glob)) yield 'drops docs pattern ' + glob;
+  for (const glob of added(before.docs, after.docs)) yield 'drops docs pattern ' + glob;
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
     if (!previous) {
@@ -377,13 +362,10 @@ function* loosening(before, after, notes, inputsChanged) {
       const used = new Set(component.uses);
       if (previous.uses?.some(value => !used.has(value)) && !inputsChanged(previous.paths))
         yield name + ' drops uses without changing owned files';
-      for (const glob of component.production) if (addsCoverage(previous.production, glob))
-        yield name + ' adds production path ' + glob;
-      for (const glob of previous.tests) if (addsCoverage(component.tests, glob))
-        yield name + ' drops test path ' + glob;
+      for (const glob of added(component.production, previous.production)) yield name + ' adds production path ' + glob;
+      for (const glob of added(previous.tests, component.tests)) yield name + ' drops test path ' + glob;
     }
-    for (const glob of component.paths) if (addsCoverage(previous?.paths ?? priorPaths, glob))
-      yield name + ' adds path ' + glob;
+    for (const glob of added(component.paths, previous?.paths ?? priorPaths)) yield name + ' adds path ' + glob;
   }
 }
 
@@ -397,19 +379,11 @@ function commit(root, ref) {
 }
 
 // Read raw blobs so checkout filters and export attributes cannot change the measurement.
-function gitInventory(root, tree) {
-  const files = new Map();
-  const entries = git(root, 'ls-tree', '-rz', tree).split('\0').map(row =>
-    /^(\d+) (?:blob|commit) (\w+)\t([\s\S]+)$/.exec(row)).filter(Boolean);
-  const blobs = entries.filter(([, mode, oid, file]) => {
-    if (mode !== '160000') return true;
-    files.set(file, { gitlink: oid });
-    return false;
-  });
+function readBlobs(root, files, blobs) {
   if (!blobs.length) return files;
-  const body = gitRead(root, ['cat-file', '--batch'], null, blobs.map(row => row[2]).join('\n') + '\n');
+  const body = gitRead(root, ['cat-file', '--batch'], null, blobs.map(([, oid]) => oid).join('\n') + '\n');
   let start = 0;
-  for (const [, mode, oid, file] of blobs) {
+  for (const [mode, oid, file] of blobs) {
     const end = body.indexOf(10, start);
     const size = Number(body.toString('ascii', start, end).split(' ')[2]);
     if (!count(size) || size >= body.length - end) throw new Error('unreadable Git blob ' + oid);
@@ -475,7 +449,7 @@ function stampPages(root, files, map, requested) {
     const { open, meta, close, body } = splitPage(text(files, file));
     const stamp = freshness(files, file, meta);
     if (!stamp) throw new Error('no steer_files list in ' + file);
-    stamp.rows[stamp.index] = 'steer_hash: ' + stamp.hash + (open.endsWith('\r\n') ? '\r\n' : '\n');
+    stamp.rows[stamp.index] = stamp.line + (open.endsWith('\r\n') ? '\r\n' : '\n');
     return [path.join(root, file), open + stamp.rows.join('') + close + body];
   });
   for (const [file, content] of changes) atomicWrite(file, content);
@@ -483,23 +457,20 @@ function stampPages(root, files, map, requested) {
 
 function main(args) {
   const [verb = 'check', ...tail] = args;
-  const options = new Map(), pages = [];
-  for (let index = 0; index < tail.length; index++) {
-    const arg = tail[index];
+  const options = new Map(), pages = [], tokens = tail.values();
+  for (const arg of tokens) {
     if (arg.startsWith('--')) {
-      const value = tail[++index];
-      if (!['--root', '--state', '--base'].includes(arg) || !value || value.startsWith('--') || options.has(arg)) {
-        throw new Error('invalid option ' + arg);
-      }
+      const { value } = tokens.next();
+      assert(['--root', '--state', '--base'].includes(arg) && value && !value.startsWith('--') && !options.has(arg),
+        'invalid option ' + arg);
       options.set(arg, value);
     } else pages.push(arg);
   }
   const ref = options.get('--base');
   const alternate = options.get('--state');
-  if (!['check', 'init', 'stamp'].includes(verb) || (verb === 'stamp') !== Boolean(pages.length) ||
-      (alternate && verb !== 'init') || (ref && verb !== 'check')) {
-    throw new Error('usage: steer.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
-  }
+  assert(['check', 'init', 'stamp'].includes(verb) && (verb === 'stamp') === Boolean(pages.length) &&
+    (!alternate || verb === 'init') && (!ref || verb === 'check'),
+    'usage: steer.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
   const repo = fs.realpathSync(git(path.resolve(options.get('--root') ?? '.'), 'rev-parse', '--show-toplevel').trim());
   const head = verb === 'check' && commit(repo);
   const target = ref ? commit(repo, ref) : head;
