@@ -7,10 +7,10 @@ import path from 'node:path';
 import test from 'node:test';
 
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
-const scorer = path.join(import.meta.dirname, 'steer.mjs');
-const workflow = source('../template/steer.yml');
-const mapFile = '.steer/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
-const scoreFile = '.steer/score.json', main = 'src/main.js';
+const scorer = path.join(import.meta.dirname, 'hull.mjs');
+const workflow = source('../template/hull.yml');
+const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
+const scoreFile = '.hull/score.json', main = 'src/main.js';
 const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
 const testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
 function component(name, fields) {
@@ -25,16 +25,16 @@ function component(name, fields) {
 const fixtureMap = (app = {}, project = {}) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
   paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage, ...app,
 }) + component('project', {
-  paths: ['docs/**', '.steer/**', '.gitignore'], names: ['project.read', 'project.write'],
+  paths: ['docs/**', '.hull/**', '.gitignore'], names: ['project.read', 'project.write'],
   public: ['name:project.read'], budget: 100, page: projectPage, ...project,
 });
 const map = fixtureMap();
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
-const declaration = '---\nsteer_files:\n  - src/main.js\n---\n';
+const declaration = '---\nhull_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
 
 function fixture(t) {
-  const root = fs.mkdtempSync(path.join(process.env.STEER_TEST_TMPDIR ?? os.tmpdir(), 'steer-test-'));
+  const root = fs.mkdtempSync(path.join(process.env.HULL_TEST_TMPDIR ?? os.tmpdir(), 'hull-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
   function put(name, text) {
@@ -57,7 +57,7 @@ function fixture(t) {
   function commit(message, changes = {}) {
     edit(changes);
     git('add', '--all');
-    git('-c', 'user.name=Steer Tests', '-c', 'user.email=tests@example.test',
+    git('-c', 'user.name=Hull Tests', '-c', 'user.email=tests@example.test',
       '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   }
@@ -76,7 +76,6 @@ function fixture(t) {
     [projectPage]: projectTitle + '[App](app.md#features)\n' });
   return { root, git, put, read, recorded, edit, expect, commit, alter, baseline };
 }
-
 const scenario = (name, run) => test(name, t => run(fixture(t), t));
 const put = (file, content) => f => f.put(file, content);
 const alter = (before, after, changes = {}) => f => {
@@ -91,13 +90,13 @@ const tracked = (before, after) => f => {
 const use = (...names) => 'uses = [' + names.map(name => JSON.stringify('name:project.' + name)).join(', ') + ']';
 const structureRows = [
   ['unmapped file', put('misc/file.txt', 'one'), 'unmapped_file'],
-  ['duplicate path once per item', alter('"docs/**", ".steer/**"', '"src/**", "src/*", "docs/**", ".steer/**"'),
+  ['duplicate path once per item', alter('"docs/**", ".hull/**"', '"src/**", "src/*", "docs/**", ".hull/**"'),
     ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']],
   ['duplicate command across owners', alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'],
   ['duplicate role', alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
   ['duplicate config across owners', alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'],
   ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
-  ['overlap without a matching file', alter('"docs/**", ".steer/**"', '"src/*/unused", "docs/**", ".steer/**"'),
+  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'),
     'duplicateOwners/overlapping_paths'],
   ['budget counts final unterminated and blank lines', alter('budget = 20', 'budget = 2', { [main]: 'first\n\nlast' }), 'budget_overrun'],
   ['test lines exceed production', alter('tests = []', testsField(testFile), { [testFile]: 'one\ntwo\n' }), 'test_proportion'],
@@ -146,7 +145,6 @@ const docsRows = [
   ['missing declared file', put(appPage, declaration.replace('main.js', 'missing.js') + appBody), 'stale_page'],
   ['malformed freshness list', put(appPage, declaration.replace('  - src/main.js', '  src/main.js') + appBody), 'stale_page'],
 ];
-
 for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]]) {
   for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -163,8 +161,7 @@ for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]
     if (unverified) assert.match(f.expect(1, 'check').stdout, /^COVERAGE unverified$/m);
   });
 }
-
-for (const [name, change, inputs = declaration, detail = 'missing or mismatched steer_hash'] of [
+for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
   ['source bytes', put(main, 'changed\n')],
   ['declared path', f => {
     f.put('src/alias.js', f.read('src/main.js'));
@@ -174,15 +171,15 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   ['missing source named after a blank line', put('src/second.js', null),
     spacedDeclaration, 'invalid or missing described file src/second.js'],
   ['malformed list row after a blank line', f => f.alter('  - src/second.js', 'src/second.js', appPage),
-    spacedDeclaration, 'expected a file path on each steer_files list row'],
+    spacedDeclaration, 'expected a file path on each hull_files list row'],
 ]) scenario('stamp checks a change in ' + name, f => {
   if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
   const original = (inputs + appBody).replaceAll('\n', '\r\n');
   f.put(appPage, original);
   f.expect(0, 'stamp', appPage, '--root', 'src');
   const stampedBytes = f.read(appPage);
-  assert.match(stampedBytes, /^steer_hash: [a-f0-9]{64}\r$/m);
-  assert.equal(stampedBytes.replace(/^steer_hash: [a-f0-9]{64}\r\n/m, ''), original);
+  assert.match(stampedBytes, /^hull_hash: [a-f0-9]{64}\r$/m);
+  assert.equal(stampedBytes.replace(/^hull_hash: [a-f0-9]{64}\r\n/m, ''), original);
   f.baseline();
   f.expect(0, 'check');
   change(f);
@@ -281,7 +278,6 @@ scenario('accepted removal advances the ratchet with a stale committed cache', f
   f.put('stray', 'bad again\n');
   assert.match(f.expect(1, 'check').stderr, /^REGRESSION structure 0 -> 1$/m);
 });
-
 for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['counts-only baseline is measured', 'edited\n', 1, true],
   ['new identity survives an unrelated follow-up commit', 'edited\n', 1, false, true],
@@ -322,12 +318,11 @@ scenario('a clean merge can add a test-proportion finding absent on its branch',
   f.expect(0, 'check', '--base', base);
   assert.match(f.expect(1, 'check', '--base', target).stdout, /^NEW structure\/test_proportion /m);
   assert.doesNotMatch(workflow, /pull_request\.head\.sha/);
-  assert.doesNotMatch(source('../.github/workflows/steer.yml'), /pull_request\.head\.sha/);
+  assert.doesNotMatch(source('../.github/workflows/hull.yml'), /pull_request\.head\.sha/);
 });
-
 scenario('Action: new branch uses the merge base with the default branch', f => {
   f.alter('budget = 100', 'budget = 1000');
-  const base = f.baseline({ '.steer/steer.mjs': source('./steer.mjs'), stray: 'x\n' });
+  const base = f.baseline({ '.hull/hull.mjs': source('./hull.mjs'), stray: 'x\n' });
   f.alter('budget = 20', 'budget = 22');
   f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ 'default-only': 'x\n' }));
   f.git('checkout', '-qb', 'feature', base);
@@ -335,7 +330,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   f.baseline({ 'feature-only': 'x\n' });
 
   const runner = path.join(f.root, '.git', 'runner');
-  const modules = path.join(runner, 'steer', 'node_modules');
+  const modules = path.join(runner, 'hull', 'node_modules');
   fs.mkdirSync(modules, { recursive: true });
   const marked = createRequire(import.meta.url).resolve('marked/package.json');
   fs.symlinkSync(path.dirname(marked), path.join(modules, 'marked'), 'dir');
@@ -343,7 +338,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   for (const eventBase of ['0'.repeat(40), base]) {
     const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], {
       cwd: f.root, encoding: 'utf8', env: {
-        ...process.env, RUNNER_TEMP: runner, STEER_BASE: eventBase, STEER_DEFAULT_BRANCH: 'default/lane',
+        ...process.env, RUNNER_TEMP: runner, HULL_BASE: eventBase, HULL_DEFAULT_BRANCH: 'default/lane',
       },
     });
     assert.ifError(result.error);
@@ -351,23 +346,23 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
     assert.match(result.stdout, /^LOOSENED app budget 20 -> 21$/m);
     assert.match(result.stderr, /^REGRESSION structure 1 -> 2$/m);
   }
-  assert.match(workflow, /^          STEER_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
+  assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
-scenario('first baseline commit and explicit base without Steer', f => {
+scenario('first baseline commit and explicit base without Hull', f => {
   const base = f.commit('Survey', { [mapFile]: null });
   f.baseline({ [mapFile]: map });
   assert.doesNotMatch(f.expect(0, 'check', '--base', base).stdout, /^LOOSENED /m);
   f.expect(1, 'check', '--base', 'missing-ref');
 });
 scenario('init using another state directory leaves the checkout alone', (f, t) => {
-  const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'steer-external-'));
+  const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-external-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   fs.writeFileSync(path.join(state, 'map.toml'), map);
   const before = f.git('status', '--porcelain');
   f.expect(0, 'init', '--root', f.root, '--state', state);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { ...zero, identities: {} });
   assert.equal(f.git('status', '--porcelain'), before);
-  assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.hull/score.json')), false);
 });
 for (const [name, before, after, diagnostic] of [
   ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/],
@@ -380,10 +375,15 @@ for (const [name, before, after, diagnostic] of [
   f.alter(before, after);
   const result = f.expect(1, 'init');
   if (diagnostic) assert.match(result.stderr, diagnostic);
-  assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
+  assert.equal(fs.existsSync(path.join(f.root, '.hull/score.json')), false);
 });
 test('init contract: malformed map exception is documented', () => {
   assert.match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./);
-  assert.match(source('./steer.mjs'), /\/\/ .*A malformed map fails validation before the baseline write\./);
+  assert.match(source('./hull.mjs'), /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
-scenario('template map parses', f => f.baseline({ [mapFile]: source('../template/map.toml') }));
+scenario('outside consumer installs Hull from the template', f => {
+  f.baseline({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': source('./hull.mjs'),
+    '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
+  assert.deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
+  execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
+});

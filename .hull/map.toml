@@ -1,0 +1,18 @@
+docs = ["skill/SKILL.md"]
+
+[components.steer]
+role = "snapshot-ratchet"
+paths = ["scorer/**", "skill/**", "template/**", ".hull/**", ".github/workflows/hull.yml", ".gitignore"]
+production = ["scorer/hull.mjs"]
+tests = ["scorer/hull.test.mjs"]
+commands = ["node scorer/hull.mjs init", "node scorer/hull.mjs check", "node scorer/hull.mjs stamp", "node --test scorer/hull.test.mjs"]
+config = [".hull/map.toml#docs", ".hull/map.toml#components", ".hull/map.toml#components.*.role",
+  ".hull/map.toml#components.*.paths", ".hull/map.toml#components.*.production", ".hull/map.toml#components.*.tests",
+  ".hull/map.toml#components.*.commands", ".hull/map.toml#components.*.config", ".hull/map.toml#components.*.names",
+  ".hull/map.toml#components.*.deps", ".hull/map.toml#components.*.public", ".hull/map.toml#components.*.uses",
+  ".hull/map.toml#components.*.budget", ".hull/map.toml#components.*.page", "markdown.hull_files", "markdown.hull_hash"]
+deps = []
+public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
+uses = []
+budget = 1007
+page = "skill/SKILL.md"

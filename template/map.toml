@@ -2,8 +2,8 @@ docs = ["docs/**", "README.md"]
 
 [components.project]
 role = "application"
-paths = ["src/**", "test/**", "docs/**", ".steer/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
-production = ["src/**", ".steer/steer.mjs"]
+paths = ["src/**", "test/**", "docs/**", ".hull/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
+production = ["src/**", ".hull/hull.mjs"]
 tests = ["test/**"]
 commands = ["npm test"]
 config = ["package.json#scripts.test"]

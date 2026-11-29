@@ -1,21 +1,21 @@
 ---
-name: steer
-description: Install the Steer ratchet for Git structure and maintained Markdown. Extend the owner named by .steer/map.toml.
+name: hull
+description: Install the Hull ratchet for Git structure and maintained Markdown. Extend the owner named by .hull/map.toml.
 ---
-# Steer
+# Hull
 
 ## Install
-Use Node 22 or later. Copy template/map.toml to .steer/map.toml and scorer/steer.mjs to .steer/steer.mjs. Ignore .steer/node_modules/. In this repository use scorer/steer.mjs and export NODE_PATH="$PWD/.steer/node_modules".
+Use Node 22 or later. From the Hull checkout (/mnt/disk1/live/projects/harbor/hull on this host), copy template/map.toml to .hull/map.toml and scorer/hull.mjs to .hull/hull.mjs. Ignore .hull/node_modules/. In this repository use scorer/hull.mjs and export NODE_PATH="$PWD/.hull/node_modules".
 ```sh
-npm install --prefix .steer --no-save --package-lock=false --ignore-scripts marked@15.0.12
-node .steer/steer.mjs init
+npm install --prefix .hull --no-save --package-lock=false --ignore-scripts marked@15.0.12
+node .hull/hull.mjs init
 ```
-A malformed map fails validation before the score is written. Review initial findings. Install template/steer.yml as the approved workflow or job, rerun init, and commit the map, score, scorer, and workflow together.
+A malformed map fails validation before the score is written. Review initial findings. Install template/hull.yml as the approved workflow or job, rerun init, and commit the map, score, scorer, and workflow together.
 
 ## Change a project
 Give Git files, canonical kebab-case roles, full commands, and qualified config keys one owner each. Extend existing owners and reconcile their pages. Use literal path segments, *, or terminal **. List maintained Markdown in docs and test support in tests. Production excludes docs, config, generated, and vendored text. Budgets count owned handwritten lines.
 
-List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review coverage, including dynamic uses. Omit incomplete lists to mark coverage unverified. For freshness, use a root-relative steer_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update steer_hash.
+List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review coverage, including dynamic uses. Omit incomplete lists to mark coverage unverified. For freshness, use a root-relative hull_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update hull_hash.
 
 Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
 

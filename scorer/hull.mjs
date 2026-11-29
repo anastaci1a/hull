@@ -15,8 +15,8 @@ markdown.use({ extensions: [{
   },
 }] });
 
-const scoreFile = '.steer/score.json';
-const mapFile = '.steer/map.toml';
+const scoreFile = '.hull/score.json';
+const mapFile = '.hull/map.toml';
 const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]';
@@ -282,26 +282,26 @@ function docLinks(files, dirs, file, refs, readPage, add) {
 }
 function freshness(files, file, meta) {
   const rows = meta.split(/(?<=\n)/);
-  const keys = Map.groupBy(rows.keys(), index => /^(steer_files|steer_hash)[ \t]*:/.exec(rows[index])?.[1]);
-  const starts = keys.get('steer_files') ?? [], hashes = keys.get('steer_hash') ?? [];
+  const keys = Map.groupBy(rows.keys(), index => /^(hull_files|hull_hash)[ \t]*:/.exec(rows[index])?.[1]);
+  const starts = keys.get('hull_files') ?? [], hashes = keys.get('hull_hash') ?? [];
   if (!starts.length) return null;
   const index = starts[0], inputs = [];
-  assert(starts.length === 1 && hashes.length <= 1 && /^steer_files:[ \t]*\r?\n$/.test(rows[index]),
-    'expected one steer_files block list and at most one steer_hash');
+  assert(starts.length === 1 && hashes.length <= 1 && /^hull_files:[ \t]*\r?\n$/.test(rows[index]),
+    'expected one hull_files block list and at most one hull_hash');
   for (const row of rows.slice(index + 1)) {
     if (/^\s*(?:#|$)/.test(row)) continue;
     if (/^(?!\s|-(?:\s|$)).+?:(?:\s|$)/.test(row)) break;
     const item = /^ *-[ \t]+(.+?)\s*$/.exec(row);
-    if (!item) throw new Error('expected a file path on each steer_files list row');
+    if (!item) throw new Error('expected a file path on each hull_files list row');
     inputs.push(item[1].startsWith('"') ? JSON.parse(item[1]) : item[1]);
   }
-  if (!inputs.length) throw new Error('steer_files requires at least one path');
+  if (!inputs.length) throw new Error('hull_files requires at least one path');
   const hash = createHash('sha256');
   for (const input of [...new Set(inputs)].sort()) {
     assert(relative(input) && input !== file && files.get(input)?.bytes, 'invalid or missing described file ' + input);
     hash.update(JSON.stringify([input, digestOf(files.get(input))]) + '\n');
   }
-  return { line: 'steer_hash: ' + hash.digest('hex'), rows, index: hashes[0] ?? rows.length };
+  return { line: 'hull_hash: ' + hash.digest('hex'), rows, index: hashes[0] ?? rows.length };
 }
 function maintained(files, map) {
   const claims = new Set(Object.values(map.components).map(component => component.page));
@@ -335,7 +335,7 @@ function documentation(files, map, entries, add) {
     try {
       const stamp = freshness(files, file, meta);
       if (stamp && stamp.rows[stamp.index]?.trimEnd() !== stamp.line)
-        add('stale_page', file, 'missing or mismatched steer_hash');
+        add('stale_page', file, 'missing or mismatched hull_hash');
     } catch (error) {
       add('stale_page', file, error.message);
     }
@@ -442,7 +442,7 @@ function stampPages(root, files, map, requested) {
     if (!pages.has(file)) throw new Error('expected a maintained Markdown page: ' + file);
     const { open, meta, close, body } = splitPage(text(files, file));
     const stamp = freshness(files, file, meta);
-    if (!stamp) throw new Error('no steer_files list in ' + file);
+    if (!stamp) throw new Error('no hull_files list in ' + file);
     stamp.rows[stamp.index] = stamp.line + (open.endsWith('\r\n') ? '\r\n' : '\n');
     return [path.join(root, file), open + stamp.rows.join('') + close + body];
   });
@@ -464,13 +464,13 @@ function main(args) {
   const alternate = options.get('--state');
   assert(['check', 'init', 'stamp'].includes(verb) && (verb === 'stamp') === Boolean(pages.length) &&
     (!alternate || verb === 'init') && (!ref || verb === 'check'),
-    'usage: steer.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
+    'usage: hull.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
   const repo = fs.realpathSync(git(path.resolve(options.get('--root') ?? '.'), 'rev-parse', '--show-toplevel').trim());
   const head = verb === 'check' && commit(repo);
   const target = ref ? commit(repo, ref) : head;
   const tree = ref && git(repo, 'merge-tree', '--write-tree', target, head).trim();
-  const state = path.resolve(alternate ?? path.join(repo, '.steer'));
-  if (!tree && !alternate && fs.realpathSync(state) !== state) throw new Error('.steer must be a project directory');
+  const state = path.resolve(alternate ?? path.join(repo, '.hull'));
+  if (!tree && !alternate && fs.realpathSync(state) !== state) throw new Error('.hull must be a project directory');
   const files = inventory(repo, tree);
   // Init records score findings. A malformed map fails validation before the baseline write.
   const map = parseMap(alternate ? readState(path.join(state, 'map.toml')) : text(files, mapFile));
