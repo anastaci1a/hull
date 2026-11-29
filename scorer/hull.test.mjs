@@ -322,14 +322,17 @@ scenario('a clean merge can add a test-proportion finding absent on its branch',
     .map(([status, ref]) => f.expect(status, 'check', '--base', ref));
   assert.match(messages(fail), /^NEW structure\/test_proportion /m);
   f.git('merge', '--no-edit', target);
+  const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
+  f.put('.git/index', 'damaged index\n');
   for (const [actual, expected] of [
-    [[fail.base.tree, fail.candidate.tree, fail.checker, fail.base.map, fail.candidate.map],
-      [f.git('rev-parse', target + '^{tree}'), f.git('rev-parse', 'HEAD^{tree}'), sha256(scorerSource), mapHash, sha256(f.read(mapFile))]],
+    [[fail.base.tree, fail.candidate.tree], trees],
+    [[fail.checker, fail.base.map, fail.candidate.map], [sha256(scorerSource), mapHash, sha256(f.read(mapFile))]],
     [[fail.paths, fail.deltas], [[mapFile, testFile],
       { app: { total: 3, production: 0, tests: 3 }, project: { total: 1, production: 0, tests: 0 } }]],
     [[fail.base.findings, fail.candidate.findings, fail.candidate.totals],
       [{}, { 'structure/test_proportion [["app"],"app"]': 1 }, { ...zero, structure: 1 }]],
     [[pass.verdict, fail.verdict, unknown.verdict, unknown.base.totals, unknown.paths], ['pass', 'fail', 'unknown', null, null]],
+    [f.expect(1, 'check').verdict, 'unknown'],
   ]) assert.deepEqual(actual, expected);
   assert.doesNotMatch(workflow, /pull_request\.head\.sha/);
   assert.doesNotMatch(source('../.github/workflows/hull.yml'), /pull_request\.head\.sha/);
@@ -349,11 +352,8 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   fs.symlinkSync(marked, path.join(modules, 'marked'), 'dir');
   const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, '');
   for (const eventBase of ['0'.repeat(40), base]) {
-    const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], {
-      cwd: f.root, encoding: 'utf8', env: {
-        ...process.env, RUNNER_TEMP: runner, HULL_BASE: eventBase, HULL_DEFAULT_BRANCH: 'default/lane',
-      },
-    });
+    const env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_BASE: eventBase, HULL_DEFAULT_BRANCH: 'default/lane' };
+    const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env });
     matchAll(messages(expectResult(result, 1, true)), /^LOOSENED app budget 20 -> 21$/m, /^REGRESSION structure 1 -> 2$/m);
   }
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);

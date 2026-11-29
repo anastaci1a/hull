@@ -36,8 +36,8 @@ function parseMap(source, migration) {
   while (input) {
     const [match, name, key, value] = mapRow.exec(input) ?? [];
     if (!match) throw new Error('unsupported map syntax near ' + JSON.stringify(input.split('\n')[0]));
-    if (Object.hasOwn(name ? components : table, name ?? key))
-      throw new Error(name ? 'duplicate component ' + name : 'duplicate map key ' + key);
+    if (name && Object.hasOwn(components, name)) throw new Error('duplicate component ' + name);
+    if (key && Object.hasOwn(table, key)) throw new Error('duplicate map key ' + key);
     if (name) table = components[name] = Object.create(null);
     else table[key] = JSON.parse(value.replace(/,\s*\]$/, ']'));
     input = input.slice(match.length).trimStart();
@@ -501,7 +501,7 @@ const record = receipt ? (...parts) => receipt.diagnostics.push(parts.join(' ').
 try {
   main(verb, tail, receipt);
 } catch (error) {
-  const message = error.stderr?.trim() || error.stdout?.trim() || error.message;
+  const message = error.stderr?.toString().trim() || error.stdout?.toString().trim() || error.message;
   if (receipt) receipt.diagnostics.push(message);
   else console.error(message);
   process.exitCode = 1;
