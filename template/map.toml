@@ -1,23 +1,14 @@
 docs = ["docs/**", "README.md"]
 
-[components.app]
-role = "Own the application and its tests."
-paths = ["src/**", "test/**"]
-production = ["src/**"]
-tests = ["test/**"]
-commands = []
-config = []
-deps = []
-budget = 5000
-page = "docs/app.md"
-
 [components.project]
-role = "Own project documentation, build configuration, and CI."
-paths = ["docs/**", ".steer/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
-production = [".steer/steer.mjs"]
-tests = []
+role = "application"
+paths = ["src/**", "test/**", "docs/**", ".steer/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
+production = ["src/**", ".steer/steer.mjs"]
+tests = ["test/**"]
 commands = ["npm test"]
-config = ["scripts.test"]
-deps = ["app"]
-budget = 1500
+config = ["package.json#scripts.test"]
+deps = []
+public = ["command:npm test"]
+uses = ["config:package.json#scripts.test"]
+budget = 5000
 page = "README.md"

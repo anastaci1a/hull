@@ -1,12 +1,18 @@
 docs = ["skill/SKILL.md"]
 
 [components.steer]
-role = "Own the Steer ratchet, installation guide, templates, and tests."
+role = "snapshot-ratchet"
 paths = ["scorer/**", "skill/**", "template/**", ".steer/**", ".github/workflows/steer.yml", ".gitignore"]
 production = ["scorer/steer.mjs"]
 tests = ["scorer/steer.test.mjs"]
-commands = ["init", "check", "stamp", "node --test scorer/steer.test.mjs"]
-config = ["docs", "components", "steer_files", "steer_hash"]
+commands = ["node scorer/steer.mjs init", "node scorer/steer.mjs check", "node scorer/steer.mjs stamp", "node --test scorer/steer.test.mjs"]
+config = [".steer/map.toml#docs", ".steer/map.toml#components", ".steer/map.toml#components.*.role",
+  ".steer/map.toml#components.*.paths", ".steer/map.toml#components.*.production", ".steer/map.toml#components.*.tests",
+  ".steer/map.toml#components.*.commands", ".steer/map.toml#components.*.config", ".steer/map.toml#components.*.names",
+  ".steer/map.toml#components.*.deps", ".steer/map.toml#components.*.public", ".steer/map.toml#components.*.uses",
+  ".steer/map.toml#components.*.budget", ".steer/map.toml#components.*.page", "markdown.steer_files", "markdown.steer_hash"]
 deps = []
+public = ["command:node scorer/steer.mjs check", "command:node scorer/steer.mjs init", "command:node scorer/steer.mjs stamp"]
+uses = []
 budget = 1007
 page = "skill/SKILL.md"

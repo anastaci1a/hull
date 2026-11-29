@@ -7,13 +7,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
+const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
 const scorer = fileURLToPath(new URL('./steer.mjs', import.meta.url));
-const template = fs.readFileSync(new URL('../template/map.toml', import.meta.url), 'utf8');
-const workflow = fs.readFileSync(new URL('../template/steer.yml', import.meta.url), 'utf8');
-const selfWorkflow = fs.readFileSync(new URL('../.github/workflows/steer.yml', import.meta.url), 'utf8');
-const skill = fs.readFileSync(new URL('../skill/SKILL.md', import.meta.url), 'utf8');
+const workflow = source('../template/steer.yml');
+const mapFile = '.steer/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
 function component(name, fields) {
-  const defaults = { role: name, production: [], tests: [], commands: [], config: [], deps: [], budget: 20 };
+  const defaults = { role: name, production: [], tests: [], commands: [], config: [],
+    names: [], deps: [], public: [], uses: [], budget: 20 };
   const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) => {
     const literal = Array.isArray(value) ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value);
     return key + ' = ' + literal;
@@ -21,20 +21,20 @@ function component(name, fields) {
   return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
 const map = 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
-  role: 'Own the app # and tests.', paths: ['src/**'], production: ['src/main.js'],
-  commands: ['test'], config: ['app.mode'], deps: ['project'], page: 'docs/app.md',
+  paths: ['src/**'], production: ['src/main.js'],
+  commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: 'docs/app.md',
 }) + component('project', {
-  paths: ['docs/**', '.steer/**', '.gitignore'], budget: 100, page: 'docs/project.md',
+  paths: ['docs/**', '.steer/**', '.gitignore'], names: ['project.read', 'project.write'],
+  public: ['name:project.read'], budget: 100, page: 'docs/project.md',
 });
+const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
 const declaration = '---\nsteer_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(process.env.STEER_TEST_TMPDIR ?? os.tmpdir(), 'steer-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  function git(...args) {
-    return execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  }
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
   function put(name, text) {
     const file = path.join(root, name);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -48,7 +48,6 @@ function fixture(t) {
   function expect(status, ...args) {
     const result = spawnSync(process.execPath, [scorer, ...args], { cwd: root, encoding: 'utf8' });
     assert.ifError(result.error);
-    assert.strictEqual(result.signal, null);
     const output = result.stdout + result.stderr;
     assert.equal(result.status, status, output);
     const measured = /^SCORE (.+)$/m.exec(result.stdout);
@@ -77,15 +76,21 @@ function fixture(t) {
   return { root, git, put, read, remove, edit, expect, commit, alter, baseline };
 }
 
+const scenario = (name, run) => test(name, t => run(fixture(t), t));
 function tests(f, value, file = 'src/spec.js') {
   f.alter('tests = []', 'tests = [' + JSON.stringify(file) + ']');
   f.put(file, value);
 }
 const structureRows = [
   ['unmapped file', f => f.put('misc/file.txt', 'one'), 'unmapped_file'],
-  ['duplicate path once per item', f => f.alter('"docs/**", ".steer/**"', '"src/**", "src/*", "docs/**", ".steer/**"'), 'duplicate_path'],
-  ['duplicate command across owners', f => f.alter('commands = []', 'commands = ["test"]'), 'duplicate_command'],
+  ['duplicate path once per item', f => f.alter('"docs/**", ".steer/**"', '"src/**", "src/*", "docs/**", ".steer/**"'),
+    ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']],
+  ['duplicate command across owners', f => f.alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'],
+  ['duplicate role', f => f.alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
+  ['duplicate config across owners', f => f.alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'],
   ['duplicate config within an owner', f => f.alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
+  ['overlap without a matching file', f => f.alter('"docs/**", ".steer/**"', '"src/*/unused", "docs/**", ".steer/**"'),
+    'duplicateOwners/overlapping_paths'],
   ['budget counts final unterminated and blank lines', f => {
     f.alter('budget = 20', 'budget = 2');
     f.put('src/main.js', 'first\n\nlast');
@@ -102,10 +107,7 @@ const structureRows = [
     f.alter('["src/**"]', '["src/*"]');
     f.put('src/nested/deep.js', 'x');
   }, 'unmapped_file'],
-  ['ignored files stay outside the inventory', f => {
-    f.put('.gitignore', 'ignored/\n');
-    f.put('ignored/red.js', 'x');
-  }, null],
+  ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null],
   ['deleted tracked files leave the inventory', f => {
     f.put('old.txt', 'x');
     f.commit('Track old file');
@@ -114,10 +116,19 @@ const structureRows = [
   ['a tracked file replaced by a directory counts only its unmapped leaf', f => {
     f.put('stray', 'x');
     f.commit('Track a file');
-    f.remove('stray');
-    f.put('stray/leaf', 'x');
+    f.edit({ stray: null, 'stray/leaf': 'x' });
   }, 'unmapped_file'],
-  ['declared dependency edges are deferred', f => f.alter('deps = ["project"]', 'deps = ["missing"]'), null],
+  ['unknown dependency', f => f.alter('deps = ["project"]', 'deps = ["missing"]'), 'unverified_coverage', true],
+  ['unknown use', f => f.alter('uses = []', 'uses = ["name:project.unknown"]'), 'unverified_coverage', true],
+  ['unowned public name', f => f.alter('public = []', 'public = ["name:project.read"]'), 'unverified_coverage', true],
+  ['missing declaration', f => f.alter('uses = []\n', ''), 'unverified_coverage', true],
+  ['public use with dependency', f => f.alter('uses = []', 'uses = ["name:project.read"]'), null],
+  ['distinct private use with dependency', f => f.alter('uses = []', 'uses = ["name:project.write", "name:project.write"]'),
+    'reachIns/reach_in'],
+  ['public use without dependency', f => {
+    f.alter('deps = ["project"]', 'deps = []');
+    f.alter('uses = []', 'uses = ["name:project.read"]');
+  }, 'reachIns/reach_in'],
 ];
 const docsRows = [
   ['missing component page', f => f.alter('page = "docs/app.md"', ''), ['missing_page', 'orphan_page']],
@@ -136,10 +147,9 @@ const docsRows = [
   ['missing repository-root target', f => f.put('docs/project.md', '# Project\n\n[Missing](/src/no.js)\n'), ['link']],
   ['bad URL escape', f => f.put('docs/project.md', '# Project\n\n[Malformed](%s)\n'), ['link']],
   ['bad anchor', f => f.put('docs/project.md', '# Project\n\n[App](app.md#absent)\n'), ['link']],
-  ['duplicate heading anchor', f => {
-    f.put('docs/app.md', '# App\n\n## Features\n\n## Features\n');
-    f.put('docs/project.md', '# Project\n\n[App](app.md#features-1)\n');
-  }, []],
+  ['duplicate heading anchor', f => f.edit({
+    [appPage]: '# App\n\n## Features\n\n## Features\n', [projectPage]: '# Project\n\n[App](app.md#features-1)\n',
+  }), []],
   ['missing image alt', f => f.put('docs/project.md', '# Project\n\n![](https://example.test/image.png)\n'), ['link']],
   ['HTML media links', f => f.put('docs/project.md', '# Project\n\n<video src="../src/main.js" poster="missing.png"></video>\n'), ['link']],
   ['no freshness declaration', f => f.put('src/main.js', 'changed\n'), []],
@@ -149,16 +159,19 @@ const docsRows = [
 ];
 
 for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]]) {
-  for (const [name, change, kinds] of rows) test(category + ': ' + name, t => {
-    const f = fixture(t);
+  for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
     const result = f.expect(0, 'init');
-    const expected = [kinds].flat().filter(Boolean).map(kind => category + '/' + kind).sort();
-    assert.deepEqual(result.score, { structure: 0, docs: 0, [category]: expected.length }, result.output);
+    const expected = [kinds].flat().filter(Boolean).map(kind => kind.includes('/') ? kind : category + '/' + kind).sort();
+    const score = { ...zero };
+    for (const kind of expected) score[kind.split('/')[0]]++;
+    if (unverified) score.reachIns = null;
+    assert.deepEqual(result.score, score, result.output);
     assert.deepEqual([...result.stdout.matchAll(/^(\w+\/\w+) /gm)].map(match => match[1]).sort(), expected);
     const { identities, ...recorded } = JSON.parse(f.read('.steer/score.json'));
     assert.deepEqual(recorded, result.score);
-    assert.equal(Object.keys(identities).length, new Set(expected).size);
+    assert.equal(Object.values(identities).reduce((total, count) => total + count, 0), expected.length);
+    if (unverified) assert.match(f.expect(1, 'check').stdout, /^COVERAGE unverified$/m);
   });
 }
 
@@ -174,8 +187,7 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   ['malformed list row after a blank line', f => f.put('docs/app.md', f.read('docs/app.md')
     .replace('  - src/second.js', 'src/second.js')), spacedDeclaration,
     'expected a file path on each steer_files list row'],
-]) test('stamp checks a change in ' + name, t => {
-  const f = fixture(t);
+]) scenario('stamp checks a change in ' + name, f => {
   if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
   const original = (inputs + f.read('docs/app.md')).replaceAll('\n', '\r\n');
   f.put('docs/app.md', original);
@@ -196,71 +208,83 @@ for (const [name, change, target] of [
   ['page without a declaration', () => {}, 'docs/app.md'],
   ['missing input', f => f.put('docs/app.md', declaration.replace('main.js', 'missing.js') + '# App\n'), 'docs/app.md'],
   ['input outside the project', f => f.put('docs/app.md', declaration.replace('src/main.js', '../main.js') + '# App\n'), 'docs/app.md'],
-]) test('stamp refuses ' + name, t => {
-  const f = fixture(t);
+]) scenario('stamp refuses ' + name, f => {
   change(f);
   const before = f.read('docs/app.md');
   f.expect(1, 'stamp', target);
   assert.equal(f.read('docs/app.md'), before);
 });
 
-const mapRows = [
-  ['raised budget', f => f.alter('budget = 20', 'budget = 21'), 'app budget 20 -> 21'],
-  ['wider path with no new paths in checkout', f => f.alter('["src/**"]', '["src/**", "unused/**"]'), 'app adds path unused/**'],
-  ['wildcard broadening', f => f.alter('["src/**"]', '["**"]'), 'app adds path **'],
-  ['new component', f => f.put('.steer/map.toml', map + component('future', { paths: ['future/**'] })), 'new component future'],
-  ['removed docs inventory is outside map loosening', f => f.alter('"docs/**",', ''), null],
-  ['narrower path', f => f.alter('["src/**"]', '["src/*"]'), null],
-  ['extra path already covered', f => f.alter('["src/**"]', '["src/**", "src/*"]'), null],
-  ['equivalent recursive path replaces two depth ranges', f => f.alter('["src/*", "src/*/**"]', '["src/**"]'),
-    null, '["src/*", "src/*/**"]'],
-  ['equivalent recursive path replaces three depth ranges', f => f.alter('["src/*", "src/*/*", "src/*/*/**"]', '["src/**"]'),
-    null, '["src/*", "src/*/*", "src/*/*/**"]'],
-  ['recursive path adds a missing intermediate depth', f => f.alter('["src/*", "src/*/*/**"]', '["src/**"]'),
-    'app adds path src/**', '["src/*", "src/*/*/**"]'],
-  ['literal name cannot cover a wildcard at the same depth', f => f.alter('["src/main.js", "src/*/**"]', '["src/**"]'),
-    'app adds path src/**', '["src/main.js", "src/*/**"]'],
-  ['lower budget', f => f.alter('budget = 20', 'budget = 1'), null],
-];
-
-for (const [name, change, finding, priorPaths = '["src/**"]'] of mapRows) test('map loosening: ' + name, t => {
-  const f = fixture(t);
-  f.alter('["src/**"]', priorPaths);
-  const initial = f.read('.steer/map.toml');
+const appPaths = '["src/**"]';
+const future = component('future', { paths: ['future/**'], page: appPage });
+for (const [name, before, after, finding, seed] of [
+  ['raised budget', 'budget = 20', 'budget = 21', 'app budget 20 -> 21'],
+  ['wider path with no new files', appPaths, '["src/**", "unused/**"]', 'app adds path unused/**'],
+  ['wildcard broadening', appPaths, '["**"]', 'app adds path **'],
+  ['new component', map, map + future, 'new component future needs Hull-New'],
+  ['removed docs inventory', '"docs/**",', '', 'drops docs pattern docs/**'],
+  ['adds a public name', 'public = []', 'public = ["command:npm test"]', 'app adds public command:npm test'],
+  ['adds a dependency', 'deps = []', 'deps = ["app"]', 'project adds deps app'],
+  ['narrower path', appPaths, '["src/*"]'],
+  ['extra path already covered', appPaths, '["src/**", "src/*"]'],
+  ['equivalent recursive path replaces two depth ranges', '["src/*", "src/*/**"]', appPaths, null, true],
+  ['equivalent recursive path replaces three depth ranges', '["src/*", "src/*/*", "src/*/*/**"]', appPaths, null, true],
+  ['recursive path adds a missing intermediate depth', '["src/*", "src/*/*/**"]', appPaths, 'app adds path src/**', true],
+  ['literal name cannot cover a wildcard at the same depth', '["src/main.js", "src/*/**"]', appPaths, 'app adds path src/**', true],
+  ['lower budget', 'budget = 20', 'budget = 1'],
+]) scenario('map loosening: ' + name, f => {
+  if (seed) f.alter(appPaths, before);
+  const initial = f.read(mapFile);
   f.expect(0, 'init');
-  change(f);
+  f.alter(before, after);
   assert.doesNotMatch(f.expect(0, 'check').stdout, /^LOOSENED /m);
-  f.put('.steer/map.toml', initial);
+  f.put(mapFile, initial);
   f.baseline();
-  change(f);
+  f.alter(before, after);
   const result = f.expect(finding ? 1 : 0, 'check');
   if (!finding) return assert.doesNotMatch(result.stdout, /^LOOSENED /m);
   assert.ok(result.stdout.includes('LOOSENED ' + finding + '\n'), result.output);
 });
+scenario('a map-only edit cannot erase a declared use', f => {
+  f.alter('uses = []', 'uses = ["name:project.write"]');
+  f.baseline();
+  f.alter('uses = ["name:project.write"]', 'uses = []');
+  assert.match(f.expect(1, 'check').stdout, /^LOOSENED app drops uses without changing owned files$/m);
+  f.put('src/main.js', 'const noUse = true;\n');
+  f.expect(0, 'check');
+});
 
-for (const [name, before, after, category, counts] of [
+for (const [name, before, after, category, counts, note] of [
   ['structure rises when docs fall', { 'docs/app.md': '# App\n\n### Features\n' },
     { 'docs/app.md': '# App\n\n## Features\n', stray: 'x\n' }, 'structure', '0 -> 1'],
   ['docs rises when structure falls', { stray: 'x\n' },
     { stray: null, 'docs/project.md': '# Project\n\n[Missing](missing.md)\n' }, 'docs', '0 -> 1'],
   ['structure rises from 1 to 2', { stray1: 'x\n' }, { stray2: 'x\n' }, 'structure', '1 -> 2'],
   ['docs rises from 1 to 2', { 'docs/orphan1.md': '# Orphan\n' }, { 'docs/orphan2.md': '# Orphan\n' }, 'docs', '1 -> 2'],
-]) test('ratchet: ' + name, t => {
-  const f = fixture(t);
+  ['duplicate owners rise as lines fall', { 'src/main.js': 'one\ntwo\n' },
+    { 'src/main.js': 'one\n', [mapFile]: map.replace('role = "project"', 'role = "app"') }, 'duplicateOwners', '0 -> 1'],
+  ['reach-ins rise', {},
+    { [mapFile]: map.replace('uses = []', 'uses = ["name:project.write"]') }, 'reachIns', '0 -> 1'],
+  ['component count with Hull-New still ratchets', {},
+    { [mapFile]: map + future }, 'components', '2 -> 3',
+    'Hull-New: future Own isolated work'],
+]) scenario('ratchet: ' + name, f => {
   f.edit(before);
   const base = f.baseline();
   f.edit(after);
-  f.baseline();
-  assert.equal(f.expect(1, 'check', '--base', base).stderr.trim(), 'REGRESSION ' + category + ' ' + counts);
+  if (note) f.commit('Propose ownership\n\n' + note);
+  else f.baseline();
+  const result = f.expect(1, 'check', '--base', base);
+  assert.equal(result.stderr.trim(), 'REGRESSION ' + category + ' ' + counts);
+  if (note) assert.match(result.stdout, /^Hull-New: future Own isolated work$/m);
 });
-test('accepted removal advances the ratchet with a stale committed cache', t => {
-  const f = fixture(t);
+scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   f.put('stray', 'bad\n');
   const base = f.baseline();
   f.remove('stray');
-  assert.deepEqual(f.expect(0, 'check').score, { structure: 0, docs: 0 });
+  assert.deepEqual(f.expect(0, 'check').score, zero);
   assert.deepEqual(JSON.parse(f.read('.steer/score.json')),
-    { structure: 1, docs: 0, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
+    { ...zero, structure: 1, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
   f.commit('Accept removal without refreshing cache');
   f.expect(0, 'check', '--base', base);
   f.put('stray', 'bad again\n');
@@ -272,8 +296,7 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['new identity survives an unrelated follow-up commit', 'edited\n', 1, false, true],
   ['unique unchanged bytes preserve the finding subject', 'original\n', 0],
   ['ambiguous unchanged bytes give no move exception', 'original\n', 1, false, false, true],
-]) test('snapshot: ' + name, t => {
-  const f = fixture(t);
+]) scenario('snapshot: ' + name, f => {
   f.put('old', 'original\n');
   if (ambiguous) f.put('duplicate', 'original\n');
   const field = 'production = ["src/main.js"]\n';
@@ -296,8 +319,7 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   if (status) assert.match(result.stdout, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
   assert.doesNotMatch(result.stderr, /^REGRESSION /m);
 });
-test('growing occurrences fail even if category count is equal', t => {
-  const f = fixture(t);
+scenario('growing occurrences fail even if category count is equal', f => {
   f.edit({ 'docs/app.md': '# App\n\n[one](one)\n', 'docs/project.md': '# Project\n\n[other](other)\n' });
   f.baseline();
   f.edit({ 'docs/app.md': '# App\n\n[one](one) [two](two)\n', 'docs/project.md': '# Project\n' });
@@ -305,8 +327,7 @@ test('growing occurrences fail even if category count is equal', t => {
   assert.match(result.stdout, /^INCREASED docs\/link .* 1 -> 2$/m);
   assert.doesNotMatch(result.stderr, /^REGRESSION /m);
 });
-test('a clean merge can add a test-proportion finding absent on its branch', t => {
-  const f = fixture(t);
+scenario('a clean merge can add a test-proportion finding absent on its branch', f => {
   f.alter('tests = []', 'tests = ["src/spec.js"]');
   f.put('src/main.js', 'one\ntwo\nthree\n');
   const base = f.baseline();
@@ -318,13 +339,12 @@ test('a clean merge can add a test-proportion finding absent on its branch', t =
   f.expect(0, 'check', '--base', base);
   assert.match(f.expect(1, 'check', '--base', target).stdout, /^NEW structure\/test_proportion /m);
   assert.doesNotMatch(workflow, /pull_request\.head\.sha/);
-  assert.doesNotMatch(selfWorkflow, /pull_request\.head\.sha/);
+  assert.doesNotMatch(source('../.github/workflows/steer.yml'), /pull_request\.head\.sha/);
 });
 
-test('Action: new branch uses the merge base with the default branch', t => {
-  const f = fixture(t);
+scenario('Action: new branch uses the merge base with the default branch', f => {
   f.alter('budget = 100', 'budget = 1000');
-  f.put('.steer/steer.mjs', fs.readFileSync(scorer, 'utf8'));
+  f.put('.steer/steer.mjs', source('./steer.mjs'));
   f.put('stray', 'x\n');
   const base = f.baseline();
   f.put('default-only', 'x\n');
@@ -333,8 +353,7 @@ test('Action: new branch uses the merge base with the default branch', t => {
   f.git('checkout', '-qb', 'feature', base);
   f.put('feature-only', 'x\n');
   f.alter('budget = 20', 'budget = 21');
-  f.expect(0, 'init');
-  f.commit('Record proposed score on new branch');
+  f.baseline();
 
   const runner = path.join(f.root, '.git', 'runner');
   const modules = path.join(runner, 'steer', 'node_modules');
@@ -355,8 +374,7 @@ test('Action: new branch uses the merge base with the default branch', t => {
   }
   assert.match(workflow, /^          STEER_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
-test('first baseline commit and explicit base without Steer', t => {
-  const f = fixture(t);
+scenario('first baseline commit and explicit base without Steer', f => {
   f.remove('.steer/map.toml');
   const base = f.commit('Survey');
   f.put('.steer/map.toml', map);
@@ -365,14 +383,13 @@ test('first baseline commit and explicit base without Steer', t => {
   assert.doesNotMatch(candidate.stdout, /^LOOSENED /m);
   f.expect(1, 'check', '--base', 'missing-ref');
 });
-test('init using another state directory leaves the checkout alone', t => {
-  const f = fixture(t);
+scenario('init using another state directory leaves the checkout alone', (f, t) => {
   const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'steer-external-'));
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   fs.writeFileSync(path.join(state, 'map.toml'), map);
   const before = f.git('status', '--porcelain');
   f.expect(0, 'init', '--root', f.root, '--state', state);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { structure: 0, docs: 0, identities: {} });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { ...zero, identities: {} });
   assert.equal(f.git('status', '--porcelain'), before);
   assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
 });
@@ -383,19 +400,17 @@ for (const [name, replacement, diagnostic] of [
   ['noncanonical path', value => value.replace('src/**', 'src/../**')],
   ['noninteger budget', value => value.replace('budget = 20', 'budget = "20"')],
   ['duplicate field', value => value.replace('budget = 20', 'budget = 20\nbudget = 20')],
-]) test('invalid map: ' + name, t => {
-  const f = fixture(t);
+]) scenario('invalid map: ' + name, f => {
   f.put('.steer/map.toml', replacement(map));
   const result = f.expect(1, 'init');
   if (diagnostic) assert.match(result.stderr, diagnostic);
   assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
 });
 test('init contract: malformed map exception is documented', () => {
-  assert.match(skill, /A malformed map fails validation before the score is written\./);
-  assert.match(fs.readFileSync(scorer, 'utf8'), /\/\/ .*A malformed map fails validation before the baseline write\./);
+  assert.match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./);
+  assert.match(source('./steer.mjs'), /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
-test('template map parses', t => {
-  const f = fixture(t);
-  f.put('.steer/map.toml', template);
+scenario('template map parses', f => {
+  f.put(mapFile, source('../template/map.toml'));
   f.expect(0, 'init');
 });

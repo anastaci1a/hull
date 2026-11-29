@@ -16,7 +16,7 @@ markdown.use({ extensions: [{
 
 const scoreFile = '.steer/score.json';
 const mapFile = '.steer/map.toml';
-const categories = ['structure', 'docs'];
+const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]';
 const assignment = '([a-z]+)[ \\t]*=[ \\t]*(' + quoted + '|\\[(?:' + quoted + '|[\\s,])*\\]|\\d+)';
@@ -33,13 +33,11 @@ function parseMap(source, migration) {
   let input = source.replace(/\r\n/g, '\n').replace(
     /"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, token => token.startsWith('#') ? '' : token,
   ).trim();
-  const components = Object.create(null);
-  const top = Object.create(null);
+  const components = Object.create(null), top = Object.create(null);
   let table = top;
   while (input) {
-    const row = mapRow.exec(input);
-    if (!row) throw new Error('unsupported map syntax near ' + JSON.stringify(input.split('\n')[0]));
-    const [match, name, key, value] = row;
+    const [match, name, key, value] = mapRow.exec(input) ?? [];
+    if (!match) throw new Error('unsupported map syntax near ' + JSON.stringify(input.split('\n')[0]));
     if (name) {
       if (components[name]) throw new Error('duplicate component ' + name);
       table = components[name] = Object.create(null);
@@ -53,12 +51,14 @@ function parseMap(source, migration) {
     throw new Error('map needs a top-level docs array of path patterns');
   }
   if (Object.keys(components).length === 0) throw new Error('map needs at least one component');
-  const fields = ['role', 'paths', 'commands', 'config', 'deps', 'budget', 'page', 'production', 'tests'];
+  const lists = ['names', ...boundaryFields];
+  const fields = ['role', 'paths', 'budget', 'page', 'production', 'tests', ...lists];
   for (const [name, component] of Object.entries(components)) {
-    const { role, paths, commands, config, deps, budget, page } = component;
+    const { role, paths, budget, page } = component;
     if (Object.keys(component).some(key => !fields.includes(key)) ||
         !textList([role]) || !textList(paths) || !paths.length || !paths.every(pattern) ||
-        !textList(commands) || !textList(config) || !textList(deps) || !count(budget) ||
+        (!migration && !/^[a-z][a-z0-9-]*$/.test(role)) || !count(budget) ||
+        lists.some(key => Object.hasOwn(component, key) && !textList(component[key])) ||
         (page !== undefined && (!relative(page) || !page.endsWith('.md')))) {
       throw new Error('invalid map fields for component ' + name);
     }
@@ -73,20 +73,22 @@ function parseMap(source, migration) {
   return { docs: top.docs, components };
 }
 
-// The same containment relation matches a literal file and compares two patterns.
-function covers(outer, inner, literal = false) {
-  const wider = outer.split('/'), narrower = inner.split('/');
-  return wider.every((piece, index) => piece === '**' ? index < narrower.length :
-    index < narrower.length && (literal || narrower[index] !== '**') &&
-    (piece === '*' || piece === narrower[index])) &&
-    (wider.at(-1) === '**' || wider.length === narrower.length);
+function pathsAgree(left, right, relation = 'contains') {
+  const a = left.split('/'), b = right.split('/');
+  for (let index = 0; index < Math.min(a.length, b.length); index++) {
+    const x = a[index], y = b[index];
+    if (x === '**') return true;
+    if (y === '**' && relation !== 'literal') return relation === 'overlaps';
+    if (x !== y && x !== '*' && !(y === '*' && relation === 'overlaps')) return false;
+  }
+  return a.length === b.length;
 }
 function addsCoverage(previous, glob) {
-  while (!previous.some(old => covers(old, glob))) {
+  while (!previous.some(old => pathsAgree(old, glob))) {
     if (!glob.endsWith('**')) return true;
     // Split ** into one segment and a deeper tail. Fixed names cannot cover every * value.
     const oneLevel = glob.slice(0, -1);
-    if (!previous.some(old => covers(old, oneLevel))) return true;
+    if (!previous.some(old => pathsAgree(old, oneLevel))) return true;
     glob = oneLevel + '/**';
   }
   return false;
@@ -99,10 +101,17 @@ const gitRead = (root, args, encoding, input) => execFileSync('git', args, {
 
 function inventory(root, tree) {
   if (tree) return gitInventory(root, tree);
-  const names = git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0');
+  const tracked = git(root, 'ls-files', '-z', '--stage').split('\0').filter(Boolean);
+  const untracked = git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0');
+  const names = new Set(untracked);
   const files = new Map();
-  for (const file of [...new Set(names)].sort()) {
-    if (!file) continue;
+  for (const row of tracked) {
+    const file = row.slice(row.indexOf('\t') + 1);
+    if (row.startsWith('160000 ')) files.set(file, { gitlink: row.split(' ')[1] });
+    names.add(file);
+  }
+  for (const file of [...names].sort()) {
+    if (!file || files.has(file)) continue;
     const absolute = path.join(root, file);
     const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) files.set(file, { link: fs.readlinkSync(absolute) });
@@ -115,21 +124,61 @@ function text(files, file) {
   return files.get(file).bytes.toString('utf8');
 }
 const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
+const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ? 'gitlink:' + file.gitlink :
+  file && 'link:' + file.link;
 function lines(bytes) {
   if (bytes.includes(0) || !bytes.length) return 0;
   let total = bytes.at(-1) === 10 ? 0 : 1;
   for (const byte of bytes) if (byte === 10) total++;
   return total;
 }
-function duplicateClaims(entries, field, kind, add) {
-  const claims = new Map();
-  for (const [name, component] of entries) for (const value of component[field]) {
-    if (!claims.has(value)) claims.set(value, []);
-    claims.get(value).push(name);
+function boundaries(entries, components, report) {
+  const claims = new Map(), paths = [];
+  const duplicate = report('duplicateOwners'), issue = report('structure'), reach = report('reachIns');
+  for (const [owner, component] of entries) {
+    for (const [kind, values] of [['role', [component.role]], ['command', component.commands],
+      ['config', component.config], ['name', component.names]]) for (const value of values ?? []) {
+      const key = kind + ':' + value;
+      if (!claims.has(key)) claims.set(key, new Set());
+      const owners = claims.get(key);
+      if (owners.has(owner)) issue('duplicate_' + kind, value, 'repeated claim', [owner]);
+      owners.add(owner);
+    }
+    for (const glob of new Set(component.paths)) {
+      for (const [other, prior] of paths) if (other !== owner && pathsAgree(glob, prior, 'overlaps'))
+        duplicate('overlapping_paths', [prior, glob], undefined, [other, owner]);
+      paths.push([owner, glob]);
+    }
   }
-  for (const [value, owners] of claims) if (owners.length > 1) add(kind, value, owners.join(', '), owners);
+  for (const [name, owners] of claims) if (owners.size > 1 && !name.startsWith('name:'))
+    duplicate('duplicate_' + name.split(':')[0], name, [...owners].join(', '), owners);
+  let complete = true;
+  const exportsByOwner = new Map(entries.filter(([, component]) => component.public)
+    .map(([owner, component]) => [owner, new Set(component.public)]));
+  function unverified(owner, detail) {
+    complete = false;
+    issue('unverified_coverage', detail, undefined, [owner]);
+  }
+  for (const [caller, component] of entries) {
+    for (const field of boundaryFields) if (!component[field]) unverified(caller, 'missing ' + field);
+    const deps = new Set(component.deps);
+    for (const dep of deps) if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
+    const exported = exportsByOwner.get(caller) ?? new Set(), used = new Set(component.uses);
+    for (const name of new Set([...exported, ...used])) {
+      const owners = claims.get(name);
+      const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
+      if (exported.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
+      if (!used.has(name)) continue;
+      const ownerExports = exportsByOwner.get(owner);
+      if (!owner) unverified(caller, 'unresolved use ' + name);
+      else if (caller !== owner && ((component.deps && !deps.has(owner)) ||
+        (ownerExports && !ownerExports.has(name))))
+        reach('reach_in', [caller, name], 'owner ' + owner, [caller, owner]);
+    }
+  }
+  return complete;
 }
-const matches = (patterns, file) => patterns.some(glob => covers(glob, file, true));
+const matches = (patterns, file) => patterns.some(glob => pathsAgree(glob, file, 'literal'));
 
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
@@ -137,7 +186,7 @@ function structure(files, components, entries, ownersOf, add) {
     const owners = ownersOf(file);
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.join(', '));
-    if (!owners.length || !bytes) continue;
+    if (!owners.length || !bytes || file === scoreFile) continue;
     const length = lines(bytes);
     for (const name of owners) {
       const { production, tests } = components[name];
@@ -150,8 +199,6 @@ function structure(files, components, entries, ownersOf, add) {
       if (isTest) counts.tests += length;
     }
   }
-  duplicateClaims(entries, 'commands', 'duplicate_command', add);
-  duplicateClaims(entries, 'config', 'duplicate_config', add);
   for (const [name, { budget }] of entries) {
     const { total, production, tests } = totals.get(name);
     if (total > budget) add('budget_overrun', name, total + ' lines > ' + budget, [name]);
@@ -159,17 +206,13 @@ function structure(files, components, entries, ownersOf, add) {
   }
 }
 
-// Prose and local Markdown checks ported from Localica tools/docs/docs.mjs.
 const slug = text => text.toLowerCase().replace(/<[^>]*>/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/[^\p{L}\p{N}_\-\s]/gu, '').replace(/ /g, '-');
 const words = text => text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '')
   .trim().split(/\s+/).filter(Boolean).length;
 
-function prose(source, file, report) {
-  let content = source.replace(/<!--[\s\S]*?-->/g, '');
-  if (file === 'DOCUMENTATION.md') {
-    content = content.replace(/## Required standard\n[\s\S]*?(?=\n## Scope and review)/, '');
-  }
+function prose(source, report) {
+  const content = source.replace(/<!--[\s\S]*?-->/g, '');
   function limit(text, size, label) {
     const length = words(text);
     if (length >= size) report(label + ' has ' + length + ' words: ' + text.slice(0, 70));
@@ -187,22 +230,14 @@ function prose(source, file, report) {
     }
   }
   visit(markdown.lexer(content));
-  if (/\b(?:Ana|Anastacia|Anastaciia|Anastasia)\b/i.test(content.replace(/https?:\/\/[^\s)]+/g, '')))
-    report('personal name in maintained prose');
   if (/\x60[^\x60\n]*(?:\s=\s|∈|∇)[^\x60\n]*\x60/.test(content)) report('inline formula needs display LaTeX');
 }
 function references(source, tokens) {
-  const refs = [];
-  markdown.walkTokens(tokens, token => {
-    if (token.type === 'link' || token.type === 'image') {
-      refs.push({ href: token.href, image: token.type === 'image', alt: token.text });
-    }
-  });
-  for (const [tag] of source.matchAll(/<(?:a|img|source|video)\b[^>]*>/g)) {
-    for (const match of tag.matchAll(/(?:\s)(?:href|src|poster)=["']([^"']+)["']/g)) {
-      refs.push({ href: match[1], image: tag.startsWith('<img'), alt: /\balt=["']([^"']*)/.exec(tag)?.[1] });
-    }
-  }
+  const refs = markdown.walkTokens(tokens, ({ type, href, text }) => type === 'link' || type === 'image'
+    ? [{ href, image: type === 'image', alt: text }] : []);
+  for (const [tag] of source.matchAll(/<(?:a|img|source|video)\b[^>]*>/g))
+    for (const [, href] of tag.matchAll(/\s(?:href|src|poster)=["']([^"']+)["']/g))
+      refs.push({ href, image: tag.startsWith('<img'), alt: /\balt=["']([^"']*)/.exec(tag)?.[1] });
   return refs;
 }
 function headings(tokens) {
@@ -214,15 +249,6 @@ function headings(tokens) {
     ids.add(id + (previous ? '-' + previous : ''));
   }
   return ids;
-}
-function localTarget(file, href) {
-  const [location, fragment] = href.split('#');
-  const decoded = decodeURIComponent(location.split('?')[0]);
-  if (decoded.includes('\\') || decoded.includes('\0')) return {};
-  const target = !decoded ? file : decoded.startsWith('/')
-    ? path.posix.normalize(decoded).slice(1) || '.'
-    : path.posix.join(path.posix.dirname(file), decoded);
-  return { target, fragment: fragment ? decodeURIComponent(fragment) : '' };
 }
 function splitPage(source) {
   const header = /^(---\r?\n)([\s\S]*?)^(---(?:\r?\n|$))/m.exec(source);
@@ -242,22 +268,25 @@ function resolve(files, dirs, target, depth = 0) {
   }
   if (files.has(target) || dirs.has(target)) return target;
 }
-function docLinks(files, dirs, source, file, tokens, readHeadings, add) {
-  for (const ref of references(source, tokens)) {
-    if (ref.image && !ref.alt?.trim()) add('link', file, 'image lacks description');
-    if (/^(?:https?:|mailto:)/.test(ref.href)) continue;
-    let link;
+function docLinks(files, dirs, file, refs, readHeadings, add) {
+  for (const { href, image, alt } of refs) {
+    if (image && !alt?.trim()) add('link', file, 'image lacks description');
+    if (/^(?:https?:|mailto:)/.test(href)) continue;
     try {
-      link = localTarget(file, ref.href);
+      const [location, fragment] = href.split('#');
+      const decoded = decodeURIComponent(location.split('?')[0]);
+      const local = !/[\\\0]/.test(decoded);
+      const anchor = local && fragment ? decodeURIComponent(fragment) : '';
+      const target = !decoded ? file : decoded.startsWith('/')
+        ? path.posix.normalize(decoded).slice(1) || '.'
+        : path.posix.join(path.posix.dirname(file), decoded);
+      const real = local && resolve(files, dirs, target);
+      if (!real) add('link', file, 'missing local target ' + href);
+      else if (anchor && target.endsWith('.md') && !readHeadings(real).has(anchor))
+        add('link', file, 'missing fragment ' + href);
     } catch {
-      add('link', file, 'invalid local link ' + ref.href);
-      continue;
+      add('link', file, 'invalid local link ' + href);
     }
-    const { target, fragment } = link;
-    const real = target && resolve(files, dirs, target);
-    if (!real) add('link', file, 'missing local target ' + ref.href);
-    else if (fragment && target.endsWith('.md') && !readHeadings(real).has(fragment))
-      add('link', file, 'missing fragment ' + ref.href);
   }
 }
 function freshness(files, file, meta) {
@@ -312,12 +341,12 @@ function documentation(files, map, entries, add) {
     const { meta, body } = splitPage(text(files, file));
     const tokens = markdown.lexer(body);
     cache.set(file, headings(tokens));
-    prose(body.replace(/\r\n/g, '\n'), file, detail => add('prose', file, detail));
+    prose(body.replace(/\r\n/g, '\n'), detail => add('prose', file, detail));
     const hs = tokens.filter(token => token.type === 'heading');
     if (hs.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
     for (let i = 1; i < hs.length; i++) if (hs[i].depth > hs[i - 1].depth + 1)
       add('prose', file, 'skipped heading level: ' + hs[i].text);
-    docLinks(files, dirs, body, file, tokens, readHeadings, add);
+    docLinks(files, dirs, file, references(body, tokens), readHeadings, add);
     try {
       const stamp = freshness(files, file, meta);
       if (stamp && stamp.rows[stamp.index]?.trimEnd() !== 'steer_hash: ' + stamp.hash)
@@ -328,24 +357,41 @@ function documentation(files, map, entries, add) {
   }
 }
 
-function* loosening(before, after) {
+function* loosening(before, after, notes, inputsChanged) {
+  const prior = Object.values(before.components);
+  const priorPaths = prior.flatMap(component => component.paths);
+  const budget = components => components.reduce((total, component) => total + component.budget, 0);
+  if (budget(Object.values(after.components)) > budget(prior)) yield 'total budget grows';
+  for (const glob of before.docs) if (addsCoverage(after.docs, glob)) yield 'drops docs pattern ' + glob;
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
     if (!previous) {
-      yield 'new component ' + name;
-      continue;
+      if (notes.has(name)) console.log('Hull-New: ' + name + ' ' + notes.get(name));
+      else yield 'new component ' + name + ' needs Hull-New';
+    } else {
+      if (component.budget > previous.budget) yield name + ' budget ' + previous.budget + ' -> ' + component.budget;
+      for (const field of ['public', 'deps']) if (previous[field]) {
+        const known = new Set(previous[field]);
+        for (const value of new Set(component[field])) if (!known.has(value)) yield name + ' adds ' + field + ' ' + value;
+      }
+      const used = new Set(component.uses);
+      if (previous.uses?.some(value => !used.has(value)) && !inputsChanged(previous.paths))
+        yield name + ' drops uses without changing owned files';
+      for (const glob of component.production) if (addsCoverage(previous.production, glob))
+        yield name + ' adds production path ' + glob;
+      for (const glob of previous.tests) if (addsCoverage(component.tests, glob))
+        yield name + ' drops test path ' + glob;
     }
-    if (component.budget > previous.budget) yield name + ' budget ' + previous.budget + ' -> ' + component.budget;
-    for (const glob of component.paths) if (addsCoverage(previous.paths, glob)) yield name + ' adds path ' + glob;
+    for (const glob of component.paths) if (addsCoverage(previous?.paths ?? priorPaths, glob))
+      yield name + ' adds path ' + glob;
   }
 }
 
 function commit(root, ref) {
-  if (ref) return git(root, 'rev-parse', '--verify', '--end-of-options', ref + '^{commit}').trim();
   try {
-    return git(root, 'rev-parse', '--verify', 'HEAD').trim();
+    return git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', (ref ?? 'HEAD') + '^{commit}').trim();
   } catch (error) {
-    if (!git(root, 'for-each-ref', git(root, 'symbolic-ref', 'HEAD').trim()).trim()) return null;
+    if (!ref && error.status === 1) return null;
     throw error;
   }
 }
@@ -354,11 +400,16 @@ function commit(root, ref) {
 function gitInventory(root, tree) {
   const files = new Map();
   const entries = git(root, 'ls-tree', '-rz', tree).split('\0').map(row =>
-    /^(\d+) blob (\w+)\t([\s\S]+)$/.exec(row)).filter(Boolean);
-  if (!entries.length) return files;
-  const body = gitRead(root, ['cat-file', '--batch'], null, entries.map(row => row[2]).join('\n') + '\n');
+    /^(\d+) (?:blob|commit) (\w+)\t([\s\S]+)$/.exec(row)).filter(Boolean);
+  const blobs = entries.filter(([, mode, oid, file]) => {
+    if (mode !== '160000') return true;
+    files.set(file, { gitlink: oid });
+    return false;
+  });
+  if (!blobs.length) return files;
+  const body = gitRead(root, ['cat-file', '--batch'], null, blobs.map(row => row[2]).join('\n') + '\n');
   let start = 0;
-  for (const [, mode, oid, file] of entries) {
+  for (const [, mode, oid, file] of blobs) {
     const end = body.indexOf(10, start);
     const size = Number(body.toString('ascii', start, end).split(' ')[2]);
     if (!count(size) || size >= body.length - end) throw new Error('unreadable Git blob ' + oid);
@@ -370,19 +421,13 @@ function gitInventory(root, tree) {
 }
 
 function moves(before, after) {
-  function index(files) {
-    const byHash = new Map();
-    for (const [file, entry] of files) {
-      const hash = entry.bytes ? digestOf(entry) : 'link:' + entry.link;
-      byHash.set(hash, byHash.has(hash) ? null : file);
-    }
-    return byHash;
-  }
-  const old = index(before);
-  const moved = new Map();
-  for (const [hash, file] of index(after)) {
+  const byContent = files => Map.groupBy(files, ([, entry]) => contentId(entry));
+  const old = byContent(before), moved = new Map();
+  for (const [hash, candidates] of byContent(after)) {
     const prior = old.get(hash);
-    if (file && prior && !after.has(prior) && !before.has(file)) moved.set(file, prior);
+    if (prior?.length !== 1 || candidates.length !== 1) continue;
+    const previous = prior[0][0], file = candidates[0][0];
+    if (!after.has(previous) && !before.has(file)) moved.set(file, previous);
   }
   return moved;
 }
@@ -390,7 +435,7 @@ function moves(before, after) {
 function measure(files, map, moved = new Map(), print = false) {
   const entries = Object.keys(map.components).sort().map(name => [name, map.components[name]]);
   const ownersOf = file => entries.filter(([, component]) => matches(component.paths, file)).map(([name]) => name);
-  const score = { structure: 0, docs: 0 };
+  const score = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
   const occurrences = new Map();
   const report = category => (kind, subject, detail, owners) => {
     score[category]++;
@@ -401,6 +446,7 @@ function measure(files, map, moved = new Map(), print = false) {
     occurrences.set(identity, (occurrences.get(identity) ?? 0) + 1);
     if (print) console.log(rule, JSON.stringify(subject), detail ?? '');
   };
+  if (!boundaries(entries, map.components, report)) score.reachIns = null;
   structure(files, map.components, entries, ownersOf, report('structure'));
   documentation(files, map, entries, report('docs'));
   return { score, occurrences };
@@ -426,13 +472,11 @@ function stampPages(root, files, map, requested) {
   const { pages } = maintained(files, map);
   const changes = requested.map(file => {
     if (!pages.has(file)) throw new Error('expected a maintained Markdown page: ' + file);
-    const absolute = path.join(root, file);
     const { open, meta, close, body } = splitPage(text(files, file));
     const stamp = freshness(files, file, meta);
     if (!stamp) throw new Error('no steer_files list in ' + file);
-    const line = 'steer_hash: ' + stamp.hash + (open.endsWith('\r\n') ? '\r\n' : '\n');
-    stamp.rows[stamp.index] = line;
-    return [absolute, open + stamp.rows.join('') + close + body];
+    stamp.rows[stamp.index] = 'steer_hash: ' + stamp.hash + (open.endsWith('\r\n') ? '\r\n' : '\n');
+    return [path.join(root, file), open + stamp.rows.join('') + close + body];
   });
   for (const [file, content] of changes) atomicWrite(file, content);
 }
@@ -465,31 +509,36 @@ function main(args) {
   const files = inventory(repo, tree);
   // Init records score findings. A malformed map fails validation before the baseline write.
   const map = parseMap(alternate ? readState(path.join(state, 'map.toml')) : text(files, mapFile));
-  files.delete(scoreFile);
   if (verb === 'stamp') return stampPages(repo, files, map, pages);
   const before = target ? inventory(repo, target) : new Map();
   if (!before.has(mapFile) && before.has(scoreFile)) throw new Error('accepted tree lacks ' + mapFile);
-  before.delete(scoreFile);
   const priorMap = before.has(mapFile) && parseMap(text(before, mapFile), map.components);
   const previous = priorMap && measure(before, priorMap);
   const { score, occurrences } = measure(files, map, previous ? moves(before, files) : undefined, true);
+  console.log('COVERAGE ' + (score.reachIns === null ? 'unverified' : 'declared'));
   console.log('SCORE ' + JSON.stringify(score));
   const receipt = path.join(state, 'score.json');
   if (verb === 'init') return atomicWrite(receipt,
     JSON.stringify({ ...score, identities: Object.fromEntries(occurrences) }, null, 2) + '\n');
+  if (score.reachIns === null) process.exitCode = 1;
   if (!previous) return;
   function fail(message, write = console.log) {
     write(message);
     process.exitCode = 1;
   }
-  for (const change of loosening(priorMap, map)) fail('LOOSENED ' + change);
+  const notes = new Map([...git(repo, 'log', '--format=%B', target + '..' + head, '--', mapFile)
+    .matchAll(/^Hull-New: ([a-z][a-z0-9_-]*) (\S.*)$/gm)].map(([, name, reason]) => [name, reason]));
+  const changed = [...new Set([...before.keys(), ...files.keys()])].filter(file =>
+    file !== mapFile && file !== scoreFile && contentId(before.get(file)) !== contentId(files.get(file)));
+  for (const change of loosening(priorMap, map, notes, paths => changed.some(file => matches(paths, file))))
+    fail('LOOSENED ' + change);
   for (const [identity, amount] of occurrences) {
     const limit = previous.occurrences.get(identity) ?? 0;
     if (amount <= limit) continue;
     fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
-  for (const category of categories) {
-    if (score[category] > previous.score[category])
+  for (const category of Object.keys(score)) {
+    if (score[category] !== null && previous.score[category] !== null && score[category] > previous.score[category])
       fail('REGRESSION ' + category + ' ' + previous.score[category] + ' -> ' + score[category], console.error);
   }
 }

@@ -5,9 +5,11 @@ description: Install the Steer ratchet for Git structure and maintained Markdown
 # Steer
 
 ## Install
-Survey Git files, commands, configuration, and maintained Markdown. Identify each existing owner. Copy template/map.toml to .steer/map.toml and scorer/steer.mjs to .steer/steer.mjs. Replace the examples with owned paths, commands, config keys, dependencies, budgets, and pages.
+Copy template/map.toml to .steer/map.toml and scorer/steer.mjs to .steer/steer.mjs. Use one owner per Git file, canonical role, full command invocation, and qualified configuration key.
 
-List maintained Markdown in docs. Give each owner explicit production and tests arrays. Use owned patterns with literal segments, *, or terminal **. Include test support in tests. Production excludes docs, config, generated, and vendored text. Each budget counts all owned text lines.
+List maintained Markdown in docs. Each path pattern uses literal segments, *, or terminal **. Include test support in tests. Production excludes docs, config, generated, and vendored text. Budgets count owned handwritten lines.
+
+Use stable kebab-case roles. List qualified symbols in names. Prefix references in public and uses with command:, config:, or name:. Cross-owner uses require a public name and a direct dependency. Review declared coverage, including dynamic uses. Omit an incomplete list to signal unverified coverage.
 
 Use Node 22 or later. Ignore .steer/node_modules/ and install Marked in .steer. In this repository use scorer/steer.mjs and export NODE_PATH="$PWD/.steer/node_modules".
 ```sh
@@ -21,4 +23,4 @@ Extend the existing owner and reconcile its page. For freshness, add a steer_fil
 
 Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
 
-Category and identity occurrence counts can only fall or stay level. Test lines can be at most production lines per owner. Check reads both trees again. Review legacy classifications before they are applied to the accepted tree. Run init to record the measured score.
+Finding counts and component count may only fall or stay level. Review a commit line `Hull-New: component reason` for each new owner. Growth or a looser map requires a separately approved baseline. Test lines cannot exceed production per owner. Run init to record the measured score.
