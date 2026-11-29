@@ -359,9 +359,9 @@ function* loosening(before, after, notes, inputsChanged) {
         const known = new Set(previous[field]);
         for (const value of new Set(component[field])) if (!known.has(value)) yield name + ' adds ' + field + ' ' + value;
       }
-      const used = new Set(component.uses);
-      if (previous.uses?.some(value => !used.has(value)) && !inputsChanged(previous.paths))
-        yield name + ' drops uses without changing owned files';
+      for (const field of ['uses', 'commands', 'config'])
+        if (!new Set(component[field]).isSupersetOf(new Set(previous[field])) && !inputsChanged(previous.paths))
+          yield name + ' drops ' + field + ' without changing owned files';
       for (const glob of added(component.production, previous.production)) yield name + ' adds production path ' + glob;
       for (const glob of added(previous.tests, component.tests)) yield name + ' drops test path ' + glob;
     }

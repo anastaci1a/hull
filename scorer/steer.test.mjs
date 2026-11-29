@@ -236,12 +236,12 @@ for (const [name, before, after, finding, seed] of [
   if (!finding) return assert.doesNotMatch(result.stdout, /^LOOSENED /m);
   assert.ok(result.stdout.includes('LOOSENED ' + finding + '\n'), result.output);
 });
-scenario('a map-only edit cannot erase a declared use', f => {
-  f.alter(use(), use('write'));
-  f.baseline();
-  f.alter(use('write'), use());
-  assert.match(f.expect(1, 'check').stdout, /^LOOSENED app drops uses without changing owned files$/m);
-  f.put('src/main.js', 'const noUse = true;\n');
+for (const [field, claim] of [['uses', use('write')], ['commands', 'commands = ["npm test"]'],
+  ['config', 'config = ["app.mode"]']]) scenario('a map-only edit cannot erase ' + field, f => {
+  f.baseline({ [mapFile]: map.replace(field + ' = []', claim) });
+  f.alter(claim, field + ' = []');
+  assert.ok(f.expect(1, 'check').stdout.split('\n').includes('LOOSENED app drops ' + field + ' without changing owned files'));
+  f.put(main, 'const noUse = true;\n');
   f.expect(0, 'check');
 });
 
