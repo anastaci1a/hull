@@ -94,6 +94,12 @@ const structureRows = [
     f.alter('budget = 20', 'budget = 2');
     f.put('src/main.js', 'first\n\nlast');
   }, 'budget_overrun'],
+  ['test lines exceed code lines', f => {
+    f.alter('budget = 20', 'budget = 20\ntests = ["src/spec/**"]');
+    f.put('src/spec/example.js', 'one\n');
+    assert.deepEqual(f.run('init').score, { structure: 0, docs: 0 });
+    f.put('src/spec/example.js', 'one\ntwo\n');
+  }, 'test_proportion'],
   ['recursive patterns include nested files', f => f.put('src/one/two/deep.js', 'x'), null],
   ['overlapping patterns under the same owner', f => f.alter('["src/**"]', '["src/**", "src/*"]'), null],
   ['one segment wildcard stops before nested files', f => {
@@ -124,7 +130,9 @@ for (const [name, change, kind] of structureRows) test('structure: ' + name, t =
   const result = f.run('init');
   assert.equal(result.status, 0, result.output);
   assert.deepEqual(result.score, { structure: kind ? 1 : 0, docs: 0 });
-  assert.deepEqual(JSON.parse(f.read('.steer/score.json')), result.score);
+  const { identities, ...recorded } = JSON.parse(f.read('.steer/score.json'));
+  assert.deepEqual(recorded, result.score);
+  assert.equal(identities.length, kind ? 1 : 0);
   if (kind) assert.ok(result.stdout.includes('structure/' + kind + ' '), result.output);
 });
 
@@ -277,7 +285,8 @@ test('ratchet advances with the measured candidate score', t => {
   fs.rmSync(path.join(f.root, 'stray'));
   const stale = f.run('check', '--base', base);
   assert.deepEqual(stale.score, { structure: 0, docs: 0 });
-  assert.deepEqual(JSON.parse(f.read('.steer/score.json')), { structure: 1, docs: 0 });
+  assert.deepEqual(JSON.parse(f.read('.steer/score.json')),
+    { structure: 1, docs: 0, identities: ['structure/unmapped_file "stray"'] });
   assert.equal(stale.status, 0, stale.output);
   assert.equal(f.run('init').status, 0);
   const ready = f.run('check', '--base', base);
@@ -300,6 +309,37 @@ for (const [category, addFinding] of [
   const result = f.run('check', '--base', base);
   assert.equal(result.status, 1, result.output);
   assert.equal(result.stderr.trim(), 'REGRESSION ' + category + ' 1 -> 2');
+});
+
+for (const [name, trade] of [
+  ['merge rejects a same-count identity swap', null],
+  ['accepts a matching trade and rejects a mismatched trade', 'Steer-Trade: structure/unmapped_file "new" for structure/unmapped_file "old for name"'],
+]) test('ratchet: ' + name, t => {
+  const f = fixture(t);
+  f.put('old for name', 'old\n');
+  const base = f.baseline();
+  fs.rmSync(path.join(f.root, 'old for name'));
+  f.put('new', 'new\n');
+  assert.equal(f.run('init').status, 0);
+  const tip = f.commit(trade ? 'Replace stray path\n\n' + trade : 'Replace stray path');
+  if (trade) {
+    const accepted = f.run('check', '--base', base);
+    assert.equal(accepted.status, 0, accepted.output);
+    f.put('src/main.js', 'unrelated\n');
+    f.commit('Unrelated change\n\n' + trade);
+    assert.match(f.run('check', '--base', base).stderr, /^INVALID TRADE /m);
+    f.put('src/main.js', 'changed again\n');
+    f.commit('Unrelated change\n\n' + trade.replace('old for name', 'unrelated'));
+  } else {
+    f.git('checkout', '-qb', 'other', base);
+    f.put('src/main.js', 'changed\n');
+    f.commit('Update source');
+    f.git('checkout', '-q', 'main');
+    f.git('-c', 'user.name=Steer Tests', '-c', 'user.email=tests@example.test', 'merge', '--no-edit', 'other');
+  }
+  const rejected = f.run('check', '--base', trade ? base : tip);
+  assert.equal(rejected.status, 1, rejected.output);
+  assert.match(rejected.output, trade ? /^INVALID TRADE /m : /^NEW structure\/unmapped_file "new"$/m);
 });
 
 test('Action: new branch uses the merge base with the default branch', t => {
@@ -356,7 +396,7 @@ test('init using another state directory leaves the checkout alone', t => {
   const before = f.git('status', '--porcelain');
   const result = f.run('init', '--root', f.root, '--state', state);
   assert.equal(result.status, 0, result.output);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { structure: 0, docs: 0 });
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { structure: 0, docs: 0, identities: [] });
   assert.equal(f.git('status', '--porcelain'), before);
   assert.equal(fs.existsSync(path.join(f.root, '.steer/score.json')), false);
 });

@@ -8,8 +8,9 @@ docs = ["skill/SKILL.md"]
 [components.steer]
 role = "Own the Steer ratchet, installation guide, templates, and tests."
 paths = ["scorer/**", "skill/**", "template/**", ".steer/**", ".github/workflows/steer.yml", ".gitignore"]
+tests = ["scorer/steer.test.mjs"]
 commands = ["init", "check", "stamp", "node --test scorer/steer.test.mjs"]
 config = ["docs", "components", "steer_files", "steer_hash"]
 deps = []
-budget = 1007
+budget = 1077
 page = "skill/SKILL.md"

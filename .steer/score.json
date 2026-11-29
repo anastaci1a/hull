@@ -1,4 +1,7 @@
 {
   "structure": 0,
-  "docs": 6
+  "docs": 4,
+  "identities": [
+    "docs/prose \"skill/SKILL.md\""
+  ]
 }

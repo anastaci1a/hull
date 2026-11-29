@@ -55,12 +55,13 @@ function parseMap(source) {
     throw new Error('map needs a top-level docs array of path patterns');
   }
   if (Object.keys(components).length === 0) throw new Error('map needs at least one component');
-  const fields = ['role', 'paths', 'commands', 'config', 'deps', 'budget', 'page'];
+  const fields = ['role', 'paths', 'commands', 'config', 'deps', 'budget', 'page', 'tests'];
   for (const [name, component] of Object.entries(components)) {
-    const { role, paths, commands, config, deps, budget, page } = component;
+    const { role, paths, commands, config, deps, budget, page, tests = [] } = component;
     if (Object.keys(component).some(key => !fields.includes(key)) ||
         !textList([role]) || !textList(paths) || !paths.length || !paths.every(pattern) ||
         !textList(commands) || !textList(config) || !textList(deps) || !count(budget) ||
+        !textList(tests) || !tests.every(pattern) ||
         (page !== undefined && (!relative(page) || !page.endsWith('.md')))) {
       throw new Error('invalid map fields for component ' + name);
     }
@@ -130,19 +131,23 @@ function duplicateClaims(entries, field, kind, add) {
 }
 
 function structure(root, files, entries, add) {
-  const totals = new Map(entries.map(([name]) => [name, 0]));
+  const totals = new Map(entries.map(([name]) => [name, { code: 0, tests: 0 }]));
   for (const [file, stat] of files) {
     const owners = entries.filter(([, component]) => component.paths.some(glob => covers(glob, file, true)));
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.map(([name]) => name).join(', '));
     if (!owners.length || !regular(root, file, stat)) continue;
     const length = lines(fs.readFileSync(path.join(root, file)));
-    for (const [name] of owners) totals.set(name, totals.get(name) + length);
+    for (const [name, { tests = [] }] of owners) {
+      totals.get(name)[tests.some(glob => covers(glob, file, true)) ? 'tests' : 'code'] += length;
+    }
   }
   duplicateClaims(entries, 'commands', 'duplicate_command', add);
   duplicateClaims(entries, 'config', 'duplicate_config', add);
   for (const [name, { budget }] of entries) {
-    if (totals.get(name) > budget) add('budget_overrun', name, totals.get(name) + ' lines > ' + budget);
+    const { code, tests } = totals.get(name), total = code + tests;
+    if (total > budget) add('budget_overrun', name, total + ' lines > ' + budget);
+    if (tests > code) add('test_proportion', name, tests + ' test lines > ' + code + ' code lines');
   }
 }
 
@@ -358,8 +363,10 @@ function loosening(before, after) {
 
 function readScore(source) {
   const score = JSON.parse(source);
-  if (!score || Object.keys(score).length !== categories.length || !categories.every(key => count(score[key]))) {
-    throw new Error('score.json needs non-negative structure and docs integers');
+  const hasIdentities = score && Object.hasOwn(score, 'identities');
+  if (!score || Object.keys(score).length !== categories.length + Number(hasIdentities) ||
+      !categories.every(key => count(score[key])) || (hasIdentities && !textList(score.identities))) {
+    throw new Error('score.json needs non-negative structure and docs integers and optional identities');
   }
   return score;
 }
@@ -373,8 +380,13 @@ function baseline(root, ref) {
       git(root, 'symbolic-ref', 'HEAD').trim()).trim()) return null;
     throw error;
   }
+  const [parents, ...message] = git(root, 'show', '-s', '--format=%P%n%B', 'HEAD').split('\n');
+  const [parent, ...merged] = parents.split(' ');
+  if (merged.length) commit = git(root, 'merge-base', '--octopus', parent, ...merged).trim();
+  else if (ref) commit = git(root, 'merge-base', 'HEAD', commit).trim();
   if (!git(root, 'ls-tree', '--name-only', commit, '--', scoreFile).trim()) return null;
   return {
+    commit, parent, trades: ref || merged.length ? message.filter(line => line.startsWith('Steer-Trade:')) : [],
     score: readScore(git(root, 'show', commit + ':' + scoreFile)),
     map: parseMap(git(root, 'show', commit + ':' + mapFile)),
   };
@@ -440,22 +452,37 @@ function main(args) {
   if (verb === 'stamp') return stampPages(root, files, map, pages);
 
   const entries = Object.entries(map.components);
-  const current = { structure: 0, docs: 0 };
+  const current = { structure: 0, docs: 0 }, identities = new Map();
   function report(category) {
     return (kind, subject, detail) => {
       current[category]++;
-      console.log(category + '/' + kind, JSON.stringify(subject), detail ?? '');
+      const identity = category + '/' + kind + ' ' + JSON.stringify(subject);
+      identities.set(identity, (identities.get(identity) ?? 0) + 1);
+      console.log(identity, detail ?? '');
     };
   }
   structure(root, files, entries, report('structure'));
   documentation(root, files, map, entries, report('docs'));
   console.log('SCORE ' + JSON.stringify(current));
   const receipt = path.join(state, 'score.json');
-  if (verb === 'init') return atomicWrite(receipt, JSON.stringify(current, null, 2) + '\n');
+  if (verb === 'init') return atomicWrite(receipt,
+    JSON.stringify({ ...current, identities: [...identities.keys()].sort() }, null, 2) + '\n');
 
   const previous = baseline(root, ref);
   const recorded = readScore(readState(receipt));
-  const limit = previous?.score ?? recorded;
+  const limit = previous?.score ?? recorded, known = new Set(limit.identities);
+  const measured = new Set(identities.keys()), added = measured.difference(known), removed = known.difference(measured);
+  for (const line of previous?.trades ?? []) {
+    const [, next, old] = new RegExp('^Steer-Trade: (\\S+ ' + quoted + ') for (\\S+ ' + quoted + ')$').exec(line) ?? [];
+    const parent = previous.parent === previous.commit ? known :
+      new Set(readScore(git(root, 'show', previous.parent + ':' + scoreFile)).identities);
+    if (!added.delete(next) || !removed.delete(old) || parent.has(next) || !parent.has(old) ||
+        git(root, 'status', '--porcelain').trim()) throw new Error('INVALID TRADE ' + line);
+    current[next.split('/')[0]] -= identities.get(next);
+  }
+  if (limit.identities && !recorded.identities) throw new Error('score.json identities are required');
+  if (limit.identities) for (const identity of added) console.log('NEW ' + identity);
+  if (limit.identities && added.size) process.exitCode = 1;
   if (previous) for (const change of loosening(previous.map, map)) console.log('LOOSENED ' + change);
   for (const category of categories) {
     if (current[category] > limit[category]) {
