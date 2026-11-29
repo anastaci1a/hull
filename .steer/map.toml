@@ -1,16 +1,12 @@
-# Steer reads this TOML subset: double-quoted strings, arrays of strings,
-# decimal non-negative integers and [components.name] tables.
-# Path patterns are root-relative. Use a literal segment, * for one segment,
-# or a terminal ** for one or more remaining segments. Order has no effect.
-# docs selects maintained Markdown. Explicit component pages are also checked.
 docs = ["skill/SKILL.md"]
 
 [components.steer]
 role = "Own the Steer ratchet, installation guide, templates, and tests."
 paths = ["scorer/**", "skill/**", "template/**", ".steer/**", ".github/workflows/steer.yml", ".gitignore"]
+production = ["scorer/steer.mjs"]
 tests = ["scorer/steer.test.mjs"]
 commands = ["init", "check", "stamp", "node --test scorer/steer.test.mjs"]
 config = ["docs", "components", "steer_files", "steer_hash"]
 deps = []
-budget = 1077
+budget = 1007
 page = "skill/SKILL.md"
