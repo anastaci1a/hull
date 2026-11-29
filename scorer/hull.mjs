@@ -6,8 +6,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const { Marked } = createRequire(import.meta.url)('marked');
-const markdown = new Marked({ gfm: true });
-markdown.use({ extensions: [{
+const markdown = new Marked({ gfm: true, extensions: [{
   name: 'displayMath', level: 'block', start: source => source.indexOf('$$'),
   tokenizer(source) {
     const match = /^\$\$\n([\s\S]*?)\n\$\$(?:\n|$)/.exec(source);
@@ -15,8 +14,7 @@ markdown.use({ extensions: [{
   },
 }] });
 
-const scoreFile = '.hull/score.json';
-const mapFile = '.hull/map.toml';
+const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml';
 const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]';
@@ -30,29 +28,24 @@ const relative = file => typeof file === 'string' && !/[\x00-\x1f\\]/.test(file)
 const pattern = value => relative(value) && value.split('/').every((piece, index, pieces) =>
   !piece.includes('*') || piece === '*' || (piece === '**' && index === pieces.length - 1));
 const pathList = value => textList(value) && value.every(pattern);
-
 function parseMap(source, migration) {
-  let input = source.replace(/\r\n/g, '\n').replace(
-    /"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, token => token.startsWith('#') ? '' : token,
-  ).trim();
+  const uncomment = token => token.startsWith('#') ? '' : token;
+  let input = source.replace(/\r\n/g, '\n').replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, uncomment).trim();
   const components = Object.create(null), top = Object.create(null);
   let table = top;
   while (input) {
     const [match, name, key, value] = mapRow.exec(input) ?? [];
     if (!match) throw new Error('unsupported map syntax near ' + JSON.stringify(input.split('\n')[0]));
-    if (name) {
-      if (components[name]) throw new Error('duplicate component ' + name);
-      table = components[name] = Object.create(null);
-    } else {
-      if (Object.hasOwn(table, key)) throw new Error('duplicate map key ' + key);
-      table[key] = JSON.parse(value.replace(/,\s*\]$/, ']'));
-    }
+    if (Object.hasOwn(name ? components : table, name ?? key))
+      throw new Error(name ? 'duplicate component ' + name : 'duplicate map key ' + key);
+    if (name) table = components[name] = Object.create(null);
+    else table[key] = JSON.parse(value.replace(/,\s*\]$/, ']'));
     input = input.slice(match.length).trimStart();
   }
   assert(Object.keys(top).length === 1 && pathList(top.docs), 'map needs a top-level docs array of path patterns');
   assert(Object.keys(components).length, 'map needs at least one component');
-  const lists = ['names', ...boundaryFields];
-  const fields = ['role', 'paths', 'budget', 'page', 'production', 'tests', ...lists];
+  const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
+  const fields = ['role', 'paths', 'budget', 'page', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
   for (const [name, component] of Object.entries(components)) {
     const { role, paths, budget, page } = component;
@@ -61,7 +54,7 @@ function parseMap(source, migration) {
       pathList(paths) && paths.length && count(budget) &&
       lists.every(key => !Object.hasOwn(component, key) || textList(component[key])) &&
       (page === undefined || (relative(page) && page.endsWith('.md'))), 'invalid map fields for component ' + name);
-    for (const field of ['production', 'tests']) {
+    for (const field of lineTypes) {
       if (migration) component[field] ??= migration[name]?.[field] ?? [];
       assert(pathList(component[field]) && (migration || !component[field].some(glob => addsCoverage(paths, glob))),
         'invalid ' + field + ' paths for component ' + name);
@@ -69,7 +62,6 @@ function parseMap(source, migration) {
   }
   return { docs: top.docs, components, declaredProduction };
 }
-
 function pathsAgree(left, right, relation = 'contains') {
   const a = left.split('/'), b = right.split('/');
   for (let index = 0; index < Math.min(a.length, b.length); index++) {
@@ -91,40 +83,43 @@ function addsCoverage(previous, glob) {
   return false;
 }
 
-const git = (root, ...args) => gitRead(root, args, 'utf8');
 const gitRead = (root, args, encoding, input) => execFileSync('git', args, {
   cwd: root, encoding, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
 });
-
-function inventory(root, tree) {
-  const listing = tree ? git(root, 'ls-tree', '-rz', tree) : git(root, 'ls-files', '-z', '--stage');
-  const files = new Map(), blobs = [];
-  for (const row of listing.split('\0').filter(Boolean)) {
+const git = (root, ...args) => gitRead(root, args, 'utf8');
+const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
+const blob = (mode, bytes) => mode === '120000'
+  ? { mode, link: bytes.toString('utf8'), linkHash: 'link:' + digestOf({ bytes }) }
+  : { mode, bytes };
+function inventory(root, tree, strictPaths = false) {
+  const decoder = strictPaths && new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const list = (...args) => (decoder ? decoder.decode(gitRead(root, args)) : git(root, ...args)).split('\0').filter(Boolean);
+  const files = new Map(), blobs = [], names = new Set();
+  for (const row of tree ? list('ls-tree', '-rz', tree) : list('ls-files', '-z', '--stage')) {
     const tab = row.indexOf('\t'), file = row.slice(tab + 1);
-    const [mode, objectTypeOrId, objectIdOrStage] = row.slice(0, tab).split(' ');
-    const oid = tree ? objectIdOrStage : objectTypeOrId;
-    if (mode === '160000') files.set(file, { gitlink: oid });
-    else blobs.push([mode, oid, file]);
+    const [mode, second, third] = row.slice(0, tab).split(' ');
+    const oid = tree ? third : second;
+    if (mode === '160000') files.set(file, { mode, gitlink: oid });
+    else if (tree) blobs.push([mode, oid, file]);
+    else names.add(file);
   }
   if (tree) return readBlobs(root, files, blobs);
-  const names = new Set(git(root, 'ls-files', '-z', '--others', '--exclude-standard').split('\0'));
-  for (const [, , file] of blobs) names.add(file);
+  for (const file of list('ls-files', '-z', '--others', '--exclude-standard')) names.add(file);
   for (const file of [...names].sort()) {
-    if (!file || files.has(file)) continue;
+    if (files.has(file)) continue;
     const absolute = path.join(root, file);
     const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) files.set(file, { link: fs.readlinkSync(absolute) });
-    if (stat?.isFile() && fs.realpathSync(absolute) === absolute) files.set(file, { bytes: fs.readFileSync(absolute) });
+    if (stat?.isSymbolicLink()) files.set(file, blob('120000', fs.readlinkSync(absolute, { encoding: 'buffer' })));
+    else if (stat?.isFile() && fs.realpathSync(absolute) === absolute)
+      files.set(file, blob(stat.mode & 0o100 ? '100755' : '100644', fs.readFileSync(absolute)));
   }
   return files;
 }
-function text(files, file) {
-  if (!files.get(file)?.bytes) throw new Error('expected a regular file at ' + file);
-  return files.get(file).bytes.toString('utf8');
-}
-const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
-const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ? 'gitlink:' + file.gitlink :
-  file && 'link:' + file.link;
+const regularFile = (file, value) => value || assert.fail('expected a regular file at ' + file);
+const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString('utf8');
+const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
+const fileId = file => file && file.mode + ':' + contentId(file);
+const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
 function lines(bytes) {
   if (bytes.includes(0) || !bytes.length) return 0;
   let total = bytes.at(-1) === 10 ? 0 : 1;
@@ -152,20 +147,16 @@ function boundaries(entries, components, report) {
   }
   for (const [name, owners] of claims) if (owners.size > 1 && !name.startsWith('name:'))
     duplicate('duplicate_' + name.split(':')[0], name, [...owners].join(', '), owners);
-  let complete = true;
-  function unverified(owner, detail) {
-    complete = false;
-    issue('unverified_coverage', detail, undefined, [owner]);
-  }
+  const unverified = (owner, detail) => issue('unverified_coverage', detail, undefined, [owner]);
   for (const [caller, component] of entries) {
     for (const field of boundaryFields) if (!component[field]) unverified(caller, 'missing ' + field);
     const deps = new Set(component.deps);
     for (const dep of deps) if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
-    const exported = exportsByOwner.get(caller) ?? new Set(), used = new Set(component.uses);
-    for (const name of new Set([...exported, ...used])) {
+    const exported = exportsByOwner.get(caller), used = new Set(component.uses);
+    for (const name of union(exported, used)) {
       const owners = claims.get(name);
       const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
-      if (exported.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
+      if (exported?.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
       if (!used.has(name)) continue;
       if (!owner) unverified(caller, 'unresolved use ' + name);
       else if (caller !== owner && ((component.deps && !deps.has(owner)) ||
@@ -173,10 +164,8 @@ function boundaries(entries, components, report) {
         reach('reach_in', [caller, name], 'owner ' + owner, [caller, owner]);
     }
   }
-  return complete;
 }
 const matches = (patterns, file) => patterns.some(glob => pathsAgree(glob, file, 'literal'));
-
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
   for (const [file, { bytes }] of files) {
@@ -186,14 +175,11 @@ function structure(files, components, entries, ownersOf, add) {
     if (!owners.length || !bytes || file === scoreFile) continue;
     const length = lines(bytes);
     for (const name of owners) {
-      const { production, tests } = components[name];
-      const counts = totals.get(name);
-      const isProduction = matches(production, file);
-      const isTest = matches(tests, file);
+      const { production, tests } = components[name], counts = totals.get(name);
+      const isProduction = matches(production, file), isTest = matches(tests, file);
       if (isProduction && isTest) throw new Error('overlapping production and test paths for ' + name + ': ' + file);
       counts.total += length;
-      if (isProduction) counts.production += length;
-      if (isTest) counts.tests += length;
+      if (isProduction || isTest) counts[isProduction ? 'production' : 'tests'] += length;
     }
   }
   for (const [name, { budget }] of entries) {
@@ -201,13 +187,13 @@ function structure(files, components, entries, ownersOf, add) {
     if (total > budget) add('budget_overrun', name, total + ' lines > ' + budget, [name]);
     if (tests > production) add('test_proportion', name, tests + ' test lines > ' + production + ' production lines', [name]);
   }
+  return totals;
 }
 
 const slug = text => text.toLowerCase().replace(/<[^>]*>/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
   .replace(/[^\p{L}\p{N}_\-\s]/gu, '').replace(/ /g, '-');
 const words = text => text.replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/<[^>]*>/g, '')
   .trim().split(/\s+/).filter(Boolean).length;
-
 function prose(body, tokens, report) {
   const content = body.replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
   function limit(text, size, label) {
@@ -221,9 +207,8 @@ function prose(body, tokens, report) {
       if (type === 'list') for (const item of token.items) limit(item.text, 30, 'bullet');
       if (type === 'table') for (const cell of token.rows.flat()) limit(cell.text, 60, 'table cell');
       if (type === 'blockquote') visit(token.tokens);
-      if (type === 'code' && /[=∇∈]/.test(text) && (!token.lang || token.lang === 'text')) {
+      if (type === 'code' && /[=∇∈]/.test(text) && (!token.lang || token.lang === 'text'))
         report('mathematical code block needs display LaTeX');
-      }
     }
   }
   visit(content === body ? tokens : markdown.lexer(content));
@@ -254,14 +239,13 @@ function resolve(files, dirs, target, depth = 0) {
     const link = files.get(part)?.link;
     if (link === undefined) continue;
     if (!link || path.posix.isAbsolute(link)) return;
-    const next = path.posix.join(path.posix.dirname(part), link, target.slice(part.length));
-    return resolve(files, dirs, next, depth + 1);
+    return resolve(files, dirs, path.posix.join(path.posix.dirname(part), link, target.slice(part.length)), depth + 1);
   }
   if (files.has(target) || dirs.has(target)) return target;
 }
 function docLinks(files, dirs, file, refs, readPage, add) {
   for (const { href, image, alt } of refs) {
-    if (image && !alt?.trim()) add('link', file, 'image lacks description');
+    if (image && !alt?.trim()) add('image lacks description');
     if (/^(?:https?:|mailto:)/.test(href)) continue;
     try {
       const [location, fragment] = href.split('#');
@@ -272,20 +256,20 @@ function docLinks(files, dirs, file, refs, readPage, add) {
         ? path.posix.normalize(decoded).slice(1) || '.'
         : path.posix.join(path.posix.dirname(file), decoded);
       const real = local && resolve(files, dirs, target);
-      if (!real) add('link', file, 'missing local target ' + href);
+      if (!real) add('missing local target ' + href);
       else if (anchor && target.endsWith('.md') && !readPage(real).anchors.has(anchor))
-        add('link', file, 'missing fragment ' + href);
+        add('missing fragment ' + href);
     } catch {
-      add('link', file, 'invalid local link ' + href);
+      add('invalid local link ' + href);
     }
   }
 }
 function freshness(files, file, meta) {
   const rows = meta.split(/(?<=\n)/);
   const keys = Map.groupBy(rows.keys(), index => /^(hull_files|hull_hash)[ \t]*:/.exec(rows[index])?.[1]);
-  const starts = keys.get('hull_files') ?? [], hashes = keys.get('hull_hash') ?? [];
-  if (!starts.length) return null;
-  const index = starts[0], inputs = [];
+  const starts = keys.get('hull_files'), hashes = keys.get('hull_hash') ?? [];
+  if (!starts) return null;
+  const [index] = starts, inputs = [];
   assert(starts.length === 1 && hashes.length <= 1 && /^hull_files:[ \t]*\r?\n$/.test(rows[index]),
     'expected one hull_files block list and at most one hull_hash');
   for (const row of rows.slice(index + 1)) {
@@ -305,24 +289,22 @@ function freshness(files, file, meta) {
 }
 function maintained(files, map) {
   const claims = new Set(Object.values(map.components).map(component => component.page));
-  const pages = new Set(files.keys().filter(file =>
-    files.get(file).bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file))));
+  const pages = new Set(files.entries().filter(([file, { bytes }]) =>
+    bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file))).map(([file]) => file));
   return { pages, claims };
 }
 function documentation(files, map, entries, add) {
   const { pages, claims } = maintained(files, map);
   for (const [name, { page }] of entries) if (!pages.has(page)) add('missing_page', name, page, [name]);
-  const cache = new Map();
-  const dirs = new Set(['.']);
+  const cache = new Map(), dirs = new Set(['.']);
   for (const file of files.keys()) for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir))
     dirs.add(dir);
   function readPage(file) {
-    if (cache.has(file)) return cache.get(file);
+    const cached = cache.get(file);
+    if (cached) return cached;
     const { meta, body } = splitPage(files.get(file)?.bytes?.toString('utf8') ?? '');
     const tokens = markdown.lexer(body), headings = tokens.filter(token => token.type === 'heading');
-    const page = { meta, body, tokens, headings, anchors: anchors(headings) };
-    cache.set(file, page);
-    return page;
+    return cache.set(file, { meta, body, tokens, headings, anchors: anchors(headings) }).get(file);
   }
   for (const file of pages) {
     if (!claims.has(file)) add('orphan_page', file);
@@ -331,38 +313,33 @@ function documentation(files, map, entries, add) {
     if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
     for (let i = 1; i < headings.length; i++) if (headings[i].depth > headings[i - 1].depth + 1)
       add('prose', file, 'skipped heading level: ' + headings[i].text);
-    docLinks(files, dirs, file, references(body, tokens), readPage, add);
+    docLinks(files, dirs, file, references(body, tokens), readPage, detail => add('link', file, detail));
     try {
       const stamp = freshness(files, file, meta);
       if (stamp && stamp.rows[stamp.index]?.trimEnd() !== stamp.line)
         add('stale_page', file, 'missing or mismatched hull_hash');
-    } catch (error) {
-      add('stale_page', file, error.message);
-    }
+    } catch (error) { add('stale_page', file, error.message); }
   }
 }
-
-function* loosening(before, after, notes) {
-  const prior = Object.values(before.components);
-  const priorPaths = prior.flatMap(component => component.paths);
+function checkLoosening(before, after, notes, record, fail) {
+  const prior = Object.values(before.components), priorPaths = prior.flatMap(component => component.paths);
   const budget = components => components.reduce((total, component) => total + component.budget, 0);
-  const added = (globs, baseline) => globs.filter(glob => addsCoverage(baseline, glob));
-  if (budget(Object.values(after.components)) > budget(prior)) yield 'total budget grows';
-  for (const glob of added(before.docs, after.docs)) yield 'drops docs pattern ' + glob;
+  function checkCoverage(globs, baseline, message) {
+    for (const glob of globs) if (addsCoverage(baseline, glob)) fail(message + glob);
+  }
+  if (budget(Object.values(after.components)) > budget(prior)) fail('total budget grows');
+  checkCoverage(before.docs, after.docs, 'drops docs pattern ');
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
-    if (!previous) {
-      if (notes.has(name)) console.log('Hull-New: ' + name + ' ' + notes.get(name));
-      else yield 'new component ' + name + ' needs Hull-New';
-    } else {
-      if (component.budget > previous.budget) yield name + ' budget ' + previous.budget + ' -> ' + component.budget;
-      for (const glob of added(component.production, previous.production)) yield name + ' adds production path ' + glob;
-      for (const glob of added(previous.tests, component.tests)) yield name + ' drops test path ' + glob;
-    }
-    for (const glob of added(component.paths, previous?.paths ?? priorPaths)) yield name + ' adds path ' + glob;
+    if (previous) {
+      if (component.budget > previous.budget) fail(name + ' budget ' + previous.budget + ' -> ' + component.budget);
+      checkCoverage(component.production, previous.production, name + ' adds production path ');
+      checkCoverage(previous.tests, component.tests, name + ' drops test path ');
+    } else if (notes.has(name)) record('Hull-New: ' + name + ' ' + notes.get(name));
+    else fail('new component ' + name + ' needs Hull-New');
+    checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
   }
 }
-
 function commit(root, ref) {
   try {
     return git(root, 'rev-parse', '--verify', '--quiet', '--end-of-options', (ref ?? 'HEAD') + '^{commit}').trim();
@@ -371,7 +348,6 @@ function commit(root, ref) {
     throw error;
   }
 }
-
 // Read raw blobs so checkout filters and export attributes cannot change the measurement.
 function readBlobs(root, files, blobs) {
   if (!blobs.length) return files;
@@ -382,51 +358,46 @@ function readBlobs(root, files, blobs) {
     const size = Number(body.toString('ascii', start, end).split(' ')[2]);
     if (!count(size) || size >= body.length - end) throw new Error('unreadable Git blob ' + oid);
     const bytes = body.subarray(end + 1, end + 1 + size);
-    files.set(file, mode === '120000' ? { link: bytes.toString('utf8') } : { bytes });
+    files.set(file, blob(mode, bytes));
     start = end + size + 2;
   }
   return files;
 }
-
 function moves(before, after) {
   const byContent = files => Map.groupBy(files, ([, entry]) => contentId(entry));
   const old = byContent(before), moved = new Map();
   for (const [hash, candidates] of byContent(after)) {
     const prior = old.get(hash);
     if (prior?.length !== 1 || candidates.length !== 1) continue;
-    const previous = prior[0][0], file = candidates[0][0];
+    const [[previous]] = prior, [[file]] = candidates;
     if (!after.has(previous) && !before.has(file)) moved.set(file, previous);
   }
   return moved;
 }
-
-function measure(files, map, moved = new Map(), print = false) {
+function measure(files, map, facts, moved = new Map(), record) {
   const entries = Object.keys(map.components).sort().map(name => [name, map.components[name]]);
   const ownersOf = file => entries.filter(([, component]) => matches(component.paths, file)).map(([name]) => name);
-  const score = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
-  const occurrences = new Map();
+  const totals = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
+  const findings = Object.create(null);
   const report = category => (kind, subject, detail, owners) => {
-    score[category]++;
+    if (totals[category] !== null) totals[category]++;
+    if (kind === 'unverified_coverage') totals.reachIns = null;
     const rule = category + '/' + kind;
     const identity = rule + ' ' + JSON.stringify([
       owners ? [...new Set(owners)].sort() : ownersOf(subject), owners ? subject : moved.get(subject) ?? subject,
     ]);
-    occurrences.set(identity, (occurrences.get(identity) ?? 0) + 1);
-    if (print) console.log(rule, JSON.stringify(subject), detail ?? '');
+    findings[identity] = (findings[identity] ?? 0) + 1;
+    record?.(rule, JSON.stringify(subject), detail ?? '');
   };
-  if (!boundaries(entries, map.components, report)) score.reachIns = null;
-  structure(files, map.components, entries, ownersOf, report('structure'));
+  boundaries(entries, map.components, report);
+  const components = structure(files, map.components, entries, ownersOf, report('structure'));
   documentation(files, map, entries, report('docs'));
-  return { score, occurrences };
-}
-
-function readState(file) {
-  if (!fs.lstatSync(file).isFile()) throw new Error('expected a regular file at ' + file);
-  return fs.readFileSync(file, 'utf8');
+  Object.assign(facts, { totals, findings });
+  return components;
 }
 function atomicWrite(file, content) {
   const current = fs.lstatSync(file, { throwIfNoEntry: false });
-  if (current && !current.isFile()) throw new Error('expected a regular file at ' + file);
+  if (current) regularFile(file, current.isFile());
   const temp = file + '.' + randomUUID() + '.tmp';
   try {
     fs.writeFileSync(temp, content, { flag: 'wx', mode: current ? current.mode & 0o777 : 0o666 });
@@ -438,19 +409,17 @@ function atomicWrite(file, content) {
 }
 function stampPages(root, files, map, requested) {
   const { pages } = maintained(files, map);
-  const changes = requested.map(file => {
+  requested.map(file => {
     if (!pages.has(file)) throw new Error('expected a maintained Markdown page: ' + file);
     const { open, meta, close, body } = splitPage(text(files, file));
     const stamp = freshness(files, file, meta);
     if (!stamp) throw new Error('no hull_files list in ' + file);
     stamp.rows[stamp.index] = stamp.line + (open.endsWith('\r\n') ? '\r\n' : '\n');
     return [path.join(root, file), open + stamp.rows.join('') + close + body];
-  });
-  for (const [file, content] of changes) atomicWrite(file, content);
+  }).forEach(([file, content]) => atomicWrite(file, content));
 }
 
-function main(args) {
-  const [verb = 'check', ...tail] = args;
+function main(verb, tail, receipt) {
   const options = new Map(), pages = [], tokens = tail.values();
   for (const arg of tokens) {
     if (arg.startsWith('--')) {
@@ -460,60 +429,81 @@ function main(args) {
       options.set(arg, value);
     } else pages.push(arg);
   }
-  const ref = options.get('--base');
-  const alternate = options.get('--state');
+  const ref = options.get('--base'), alternate = options.get('--state');
   assert(['check', 'init', 'stamp'].includes(verb) && (verb === 'stamp') === Boolean(pages.length) &&
     (!alternate || verb === 'init') && (!ref || verb === 'check'),
     'usage: hull.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
   const repo = fs.realpathSync(git(path.resolve(options.get('--root') ?? '.'), 'rev-parse', '--show-toplevel').trim());
-  const head = verb === 'check' && commit(repo);
-  const target = ref ? commit(repo, ref) : head;
-  const tree = ref && git(repo, 'merge-tree', '--write-tree', target, head).trim();
-  const state = path.resolve(alternate ?? path.join(repo, '.hull'));
+  if (receipt) receipt.checker = digestOf({ bytes: fs.readFileSync(new URL(import.meta.url)) });
+  const head = receipt && commit(repo), target = ref ? commit(repo, ref) : head;
+  const base = target ? (receipt.base.tree = git(repo, 'rev-parse', target + '^{tree}').trim()) : null;
+  const tree = ref && (receipt.candidate.tree = git(repo, 'merge-tree', '--write-tree', target, head).trim());
+  const state = path.resolve(alternate ?? path.join(repo, '.hull')), stateMap = path.join(state, 'map.toml');
   if (!tree && !alternate && fs.realpathSync(state) !== state) throw new Error('.hull must be a project directory');
-  const files = inventory(repo, tree);
+  const files = inventory(repo, tree, Boolean(receipt)), before = base && inventory(repo, base, true);
+  const candidate = receipt?.candidate ?? {};
+  const changed = (file, identify) => identify(before.get(file)) !== identify(files.get(file));
+  if (receipt) {
+    if (before) receipt.paths = [...union(before, files)].filter(file => changed(file, fileId)).sort();
+    if (receipt.paths?.length === 0) candidate.tree ??= base;
+    for (const [snapshot, file] of [[receipt.base, before?.get(mapFile)], [candidate, files.get(mapFile)]])
+      if (file?.bytes) snapshot.map = digestOf(file);
+  }
   // Init records score findings. A malformed map fails validation before the baseline write.
-  const map = parseMap(alternate ? readState(path.join(state, 'map.toml')) : text(files, mapFile));
+  if (alternate) regularFile(stateMap, fs.lstatSync(stateMap).isFile());
+  const map = parseMap(alternate ? fs.readFileSync(stateMap, 'utf8') : text(files, mapFile));
   if (verb === 'stamp') return stampPages(repo, files, map, pages);
-  const before = target ? inventory(repo, target) : new Map();
-  if (!before.has(mapFile) && before.has(scoreFile)) throw new Error('accepted tree lacks ' + mapFile);
-  const priorMap = before.has(mapFile) && parseMap(text(before, mapFile), map.components);
-  const previous = priorMap && measure(before, priorMap);
-  const { score, occurrences } = measure(files, map, previous ? moves(before, files) : undefined, true);
-  console.log('COVERAGE ' + (score.reachIns === null ? 'unverified' : 'declared'));
-  console.log('SCORE ' + JSON.stringify(score));
-  const receipt = path.join(state, 'score.json');
-  if (verb === 'init') return atomicWrite(receipt,
-    JSON.stringify({ ...score, identities: Object.fromEntries(occurrences) }, null, 2) + '\n');
-  if (score.reachIns === null) process.exitCode = 1;
+  if (before && !before.has(mapFile) && before.has(scoreFile)) throw new Error('accepted tree lacks ' + mapFile);
+  const priorMap = before?.has(mapFile) && parseMap(text(before, mapFile), map.components);
+  const previous = priorMap && measure(before, priorMap, receipt.base);
+  const current = measure(files, map, candidate, previous ? moves(before, files) : undefined, record);
+  if (!receipt) {
+    const coverage = candidate.totals.reachIns === null ? 'unverified' : 'declared';
+    record('COVERAGE ' + coverage + '\nSCORE ' + JSON.stringify(candidate.totals));
+    return atomicWrite(path.join(state, 'score.json'),
+      JSON.stringify({ ...candidate.totals, identities: candidate.findings }, null, 2) + '\n');
+  }
+  if (candidate.totals.reachIns === null) process.exitCode = 1;
   if (!previous) return;
-  function fail(message, write = console.log) {
-    write(message);
-    process.exitCode = 1;
+  receipt.deltas = Object.fromEntries([...union(previous, current)].sort().map(name => {
+    const before = previous.get(name) ?? {}, after = current.get(name) ?? {};
+    return [name, Object.fromEntries(['total', 'production', 'tests'].map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]))];
+  }));
+  const fail = message => { record(message); process.exitCode = 1; };
+  const notes = new Map(git(repo, 'log', '--format=%B', target + '..' + head, '--', mapFile)
+    .matchAll(/^Hull-New: ([a-z][a-z0-9_-]*) (\S.*)$/gm).map(([, name, reason]) => [name, reason]));
+  const mapOnly = receipt.base.map !== candidate.map &&
+    !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
+      matches(priorMap.declaredProduction, file) && changed(file, contentId));
+  checkLoosening(priorMap, map, notes, record, message => fail('LOOSENED ' + message));
+  for (const [identity, amount] of Object.entries(candidate.findings)) {
+    const limit = receipt.base.findings[identity] ?? 0;
+    if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
-  const notes = new Map([...git(repo, 'log', '--format=%B', target + '..' + head, '--', mapFile)
-    .matchAll(/^Hull-New: ([a-z][a-z0-9_-]*) (\S.*)$/gm)].map(([, name, reason]) => [name, reason]));
-  const mapOnly = contentId(before.get(mapFile)) !== contentId(files.get(mapFile)) &&
-    !new Set([...before.keys(), ...files.keys()]).values().some(file => file !== mapFile && file !== scoreFile &&
-      matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
-  for (const change of loosening(priorMap, map, notes)) fail('LOOSENED ' + change);
-  for (const [identity, amount] of occurrences) {
-    const limit = previous.occurrences.get(identity) ?? 0;
-    if (amount <= limit) continue;
-    fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
-  }
-  for (const [category, value] of Object.entries(score)) {
-    const limit = previous.score[category];
+  for (const [category, value] of Object.entries(candidate.totals)) {
+    const limit = receipt.base.totals[category];
     if (value === null || limit === null) continue;
-    if (value > limit) fail('REGRESSION ' + category + ' ' + limit + ' -> ' + value, console.error);
+    if (value > limit) fail('REGRESSION ' + category + ' ' + limit + ' -> ' + value);
     if (mapOnly && value < limit && ['duplicateOwners', 'reachIns', 'components'].includes(category))
       fail('LOOSENED ' + category + ' ' + limit + ' -> ' + value + ' without changing implementation');
   }
+  if (candidate.tree && receipt.base.totals.reachIns !== null && candidate.totals.reachIns !== null)
+    receipt.verdict = process.exitCode ? 'fail' : 'pass';
 }
 
+const [verb = 'check', ...tail] = process.argv.slice(2);
+const snapshot = () => ({ tree: null, map: null, findings: null, totals: null });
+const receipt = verb === 'check' && {
+  checker: null, base: snapshot(), candidate: snapshot(), paths: null, deltas: null,
+  verdict: 'unknown', diagnostics: [],
+};
+const record = receipt ? (...parts) => receipt.diagnostics.push(parts.join(' ').trimEnd()) : console.log;
 try {
-  main(process.argv.slice(2));
+  main(verb, tail, receipt);
 } catch (error) {
-  console.error(error.stderr?.trim() || error.stdout?.trim() || error.message);
+  const message = error.stderr?.trim() || error.stdout?.trim() || error.message;
+  if (receipt) receipt.diagnostics.push(message);
+  else console.error(message);
   process.exitCode = 1;
 }
+if (receipt) console.log(JSON.stringify(receipt));

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -7,19 +8,32 @@ import path from 'node:path';
 import test from 'node:test';
 
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
-const scorer = path.join(import.meta.dirname, 'hull.mjs');
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const messages = receipt => receipt.diagnostics.join('\n');
+const matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
+function expectResult(result, status, check = false) {
+  const { stdout, stderr } = result, output = stdout + stderr;
+  assert.ifError(result.error);
+  assert.equal(result.status, status, output);
+  if (check) {
+    assert.equal(stderr, '');
+    return JSON.parse(stdout);
+  }
+  const measured = /^SCORE (.+)$/m.exec(stdout);
+  return { stdout, stderr, output, score: measured && JSON.parse(measured[1]) };
+}
+const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = fs.readFileSync(scorer, 'utf8');
 const workflow = source('../template/hull.yml');
 const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
 const scoreFile = '.hull/score.json', main = 'src/main.js';
 const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
 const testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
+const list = values => '[' + values.map(value => JSON.stringify(value)).join(', ') + ']';
 function component(name, fields) {
   const defaults = { role: name, production: [], tests: [], commands: [], config: [],
     names: [], deps: [], public: [], uses: [], budget: 20 };
-  const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) => {
-    const literal = Array.isArray(value) ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value);
-    return key + ' = ' + literal;
-  });
+  const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) =>
+    key + ' = ' + (Array.isArray(value) ? list(value) : JSON.stringify(value)));
   return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
 const fixtureMap = (app = {}, project = {}) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
@@ -32,11 +46,13 @@ const map = fixtureMap();
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
 const declaration = '---\nhull_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
-
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(process.env.HULL_TEST_TMPDIR ?? os.tmpdir(), 'hull-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const git = (...args) => execFileSync('git', [
+    '-c', 'user.name=Hull Tests', '-c', 'user.email=tests@example.test',
+    '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args,
+  ], { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
   function put(name, text) {
     const file = path.join(root, name);
     if (text === null) return fs.rmSync(file);
@@ -45,32 +61,22 @@ function fixture(t) {
   }
   const read = name => fs.readFileSync(path.join(root, name), 'utf8');
   const recorded = () => JSON.parse(read(scoreFile));
-  const edit = files => Object.entries(files).forEach(([file, content]) => put(file, content));
-  function expect(status, ...args) {
-    const result = spawnSync(process.execPath, [scorer, ...args], { cwd: root, encoding: 'utf8' });
-    assert.ifError(result.error);
-    const output = result.stdout + result.stderr;
-    assert.equal(result.status, status, output);
-    const measured = /^SCORE (.+)$/m.exec(result.stdout);
-    return { ...result, output, score: measured && JSON.parse(measured[1]) };
-  }
-  function commit(message, changes = {}) {
+  const edit = (files = {}) => Object.entries(files).forEach(([file, content]) => put(file, content));
+  const expect = (status, verb, ...args) => expectResult(
+    spawnSync(process.execPath, [scorer, verb, ...args], { cwd: root, encoding: 'utf8' }), status, verb === 'check');
+  function commit(message, changes, initialize = false) {
     edit(changes);
+    if (initialize) expect(0, 'init');
     git('add', '--all');
-    git('-c', 'user.name=Hull Tests', '-c', 'user.email=tests@example.test',
-      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', message);
+    git('commit', '-qm', message);
     return git('rev-parse', 'HEAD');
   }
-  function alter(old, replacement, file = mapFile) {
+  function alter(old, replacement, file = mapFile, changes) {
     const current = read(file);
     assert.ok(current.includes(old), old);
-    put(file, current.replace(old, replacement));
+    edit({ [file]: current.replace(old, replacement), ...changes });
   }
-  function baseline(changes = {}) {
-    edit(changes);
-    expect(0, 'init');
-    return commit('Install baseline');
-  }
+  const baseline = changes => commit('Install baseline', changes, true);
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody,
     [projectPage]: projectTitle + '[App](app.md#features)\n' });
@@ -78,16 +84,15 @@ function fixture(t) {
 }
 const scenario = (name, run) => test(name, t => run(fixture(t), t));
 const put = (file, content) => f => f.put(file, content);
-const alter = (before, after, changes = {}) => f => {
-  f.alter(before, after);
-  f.edit(changes);
-};
-const testsField = file => 'tests = [' + JSON.stringify(file) + ']';
+const alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
+const testsField = file => 'tests = ' + list([file]);
 const tracked = (before, after) => f => {
   f.commit('Track fixtures', before);
   f.edit(after);
 };
-const use = (...names) => 'uses = [' + names.map(name => JSON.stringify('name:project.' + name)).join(', ') + ']';
+const use = (...names) => 'uses = ' + list(names.map(name => 'name:project.' + name));
+const projectLink = body => put(projectPage, projectTitle + body);
+const feature = (f, base) => f.git('checkout', '-qb', 'feature', base);
 const structureRows = [
   ['unmapped file', put('misc/file.txt', 'one'), 'unmapped_file'],
   ['duplicate path once per item', alter('"docs/**", ".hull/**"', '"src/**", "src/*", "docs/**", ".hull/**"'),
@@ -129,17 +134,17 @@ const docsRows = [
   ['heading jump', put(appPage, '# App\n\n### Features\n'), 'prose'],
   ['math in raw code', put(appPage, '# App\n\n```text\nx = y\n```\n\n## Features\n'), 'prose'],
   ['display math is recognized', put(appPage, '# App\n\n$$\nx = y\n$$\n\n## Features\n')],
-  ['bad local target', put(projectPage, projectTitle + '[Missing](no.md)\n'), 'link'],
+  ['bad local target', projectLink('[Missing](no.md)\n'), 'link'],
   ['repository-root links from a nested page',
-    put(projectPage, projectTitle + '[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n')],
-  ['missing repository-root target', put(projectPage, projectTitle + '[Missing](/src/no.js)\n'), 'link'],
-  ['bad URL escape', put(projectPage, projectTitle + '[Malformed](%s)\n'), 'link'],
-  ['bad anchor', put(projectPage, projectTitle + '[App](app.md#absent)\n'), 'link'],
+    projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n')],
+  ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'],
+  ['bad URL escape', projectLink('[Malformed](%s)\n'), 'link'],
+  ['bad anchor', projectLink('[App](app.md#absent)\n'), 'link'],
   ['duplicate heading anchor', f => f.edit({
     [appPage]: '# App\n\n## Features\n\n## Features\n', [projectPage]: projectTitle + '[App](app.md#features-1)\n',
   })],
-  ['missing image alt', put(projectPage, projectTitle + '![](https://example.test/image.png)\n'), 'link'],
-  ['HTML media links', put(projectPage, projectTitle + '<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
+  ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'],
+  ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
   ['no freshness declaration', put(main, 'changed\n')],
   ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'],
   ['missing declared file', put(appPage, declaration.replace('main.js', 'missing.js') + appBody), 'stale_page'],
@@ -158,7 +163,7 @@ for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]
     const { identities, ...recorded } = f.recorded();
     assert.deepEqual(recorded, result.score);
     assert.equal(Object.values(identities).reduce((total, count) => total + count, 0), expected.length);
-    if (unverified) assert.match(f.expect(1, 'check').stdout, /^COVERAGE unverified$/m);
+    if (unverified) assert.equal(f.expect(1, 'check').candidate.totals.reachIns, null);
   });
 }
 for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
@@ -183,10 +188,9 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   f.baseline();
   f.expect(0, 'check');
   change(f);
-  const result = f.expect(1, 'check');
-  assert.match(result.stdout, /^docs\/stale_page /m);
-  assert.ok(result.stdout.includes(detail), result.output);
-  assert.match(result.stderr, /^REGRESSION docs 0 -> 1$/m);
+  const output = messages(f.expect(1, 'check'));
+  matchAll(output, /^docs\/stale_page /m, /^REGRESSION docs 0 -> 1$/m);
+  assert.ok(output.includes(detail), output);
 });
 for (const [name, input, target = appPage] of [
   ['unmapped page', null, 'not-maintained.md'],
@@ -235,12 +239,12 @@ for (const [name, before, after, finding, ownership] of [
   f.put(mapFile, before);
   f.expect(0, 'init');
   f.put(mapFile, after);
-  assert.doesNotMatch(f.expect(0, 'check').stdout, /^LOOSENED /m);
+  assert.doesNotMatch(messages(f.expect(0, 'check')), /^LOOSENED /m);
   const base = f.baseline({ [mapFile]: before });
   f.put(mapFile, after);
   const checkMap = (...args) => {
-    const { stdout } = f.expect(finding ? 1 : 0, 'check', ...args);
-    assert.ok(finding ? stdout.split('\n').includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(stdout), stdout);
+    const { diagnostics } = f.expect(finding ? 1 : 0, 'check', ...args);
+    assert.ok(finding ? diagnostics.includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(diagnostics.join('\n')));
   };
   checkMap();
   if (!ownership) return;
@@ -263,20 +267,20 @@ for (const [name, before, after, category, counts, note] of [
   const base = f.baseline(before);
   if (note) f.commit('Propose ownership\n\n' + note, after);
   else f.baseline(after);
-  const result = f.expect(1, 'check', '--base', base);
-  assert.equal(result.stderr.trim(), 'REGRESSION ' + category + ' ' + counts);
-  if (note) assert.match(result.stdout, /^Hull-New: future Own isolated work$/m);
+  const { diagnostics } = f.expect(1, 'check', '--base', base);
+  assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), ['REGRESSION ' + category + ' ' + counts]);
+  if (note) assert.ok(diagnostics.includes(note));
 });
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   const base = f.baseline({ stray: 'bad\n' });
   f.put('stray', null);
-  assert.deepEqual(f.expect(0, 'check').score, zero);
+  assert.deepEqual(f.expect(0, 'check').candidate.totals, zero);
   assert.deepEqual(f.recorded(),
     { ...zero, structure: 1, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
   f.commit('Accept removal without refreshing cache');
   f.expect(0, 'check', '--base', base);
   f.put('stray', 'bad again\n');
-  assert.match(f.expect(1, 'check').stderr, /^REGRESSION structure 0 -> 1$/m);
+  assert.match(messages(f.expect(1, 'check')), /^REGRESSION structure 0 -> 1$/m);
 });
 for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['counts-only baseline is measured', 'edited\n', 1, true],
@@ -284,56 +288,65 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['unique unchanged bytes preserve the finding subject', 'original\n', 0],
   ['ambiguous unchanged bytes give no move exception', 'original\n', 1, false, false, true],
 ]) scenario('snapshot: ' + name, f => {
-  f.put('old', 'original\n');
-  if (ambiguous) f.put('duplicate', 'original\n');
+  const initial = ambiguous ? { old: 'original\n', duplicate: 'original\n' } : { old: 'original\n' };
+  let base;
   if (legacy) {
-    f.alter(production + '\n', '');
-    f.put(scoreFile, '{"structure":1,"docs":0}\n');
-  }
-  const base = legacy ? f.commit('Legacy baseline') : f.baseline();
-  if (legacy) {
+    f.alter(production + '\n', '', mapFile, { [scoreFile]: '{"structure":1,"docs":0}\n' });
+    base = f.commit('Legacy baseline', initial);
     f.put(mapFile, map);
     f.expect(0, 'check');
-  }
+  } else base = f.baseline(initial);
   f.edit({ old: null, new: bytes });
   if (followUp) f.baseline();
   f.commit('Candidate', followUp ? { [main]: 'follow-up\n' } : {});
-  const result = f.expect(status, 'check', '--base', base);
-  if (status) assert.match(result.stdout, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
-  assert.doesNotMatch(result.stderr, /^REGRESSION /m);
+  const output = messages(f.expect(status, 'check', '--base', base));
+  if (status) assert.match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
+  assert.doesNotMatch(output, /^REGRESSION /m);
 });
 scenario('growing occurrences fail even if category count is equal', f => {
   f.baseline({ [appPage]: '# App\n\n[one](one)\n', [projectPage]: projectTitle + '[other](other)\n' });
   f.edit({ 'docs/app.md': '# App\n\n[one](one) [two](two)\n', 'docs/project.md': '# Project\n' });
-  const result = f.expect(1, 'check');
-  assert.match(result.stdout, /^INCREASED docs\/link .* 1 -> 2$/m);
-  assert.doesNotMatch(result.stderr, /^REGRESSION /m);
+  const receipt = f.expect(1, 'check');
+  assert.match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
+  assert.doesNotMatch(messages(receipt), /^REGRESSION /m);
+  assert.equal(receipt.candidate.findings['docs/link [["project"],"docs/app.md"]'], 2);
 });
 scenario('a clean merge can add a test-proportion finding absent on its branch', f => {
   f.alter('tests = []', testsField(testFile));
   const base = f.baseline({ [main]: 'one\ntwo\nthree\n' });
   const target = f.commit('Reduce production lines', { [main]: 'one\n' });
-  f.git('checkout', '-qb', 'feature', base);
-  f.commit('Add tests', { [testFile]: 'one\ntwo\nthree\n' });
-  f.expect(0, 'check', '--base', base);
-  assert.match(f.expect(1, 'check', '--base', target).stdout, /^NEW structure\/test_proportion /m);
+  const mapHash = sha256(f.read(mapFile));
+  feature(f, base);
+  f.commit('Add tests', { [testFile]: 'one\ntwo\nthree\n', [mapFile]: f.read(mapFile) + '# Test policy\n' });
+  const [pass, fail, unknown] = [[0, base], [1, target], [1, 'missing-ref']]
+    .map(([status, ref]) => f.expect(status, 'check', '--base', ref));
+  assert.match(messages(fail), /^NEW structure\/test_proportion /m);
+  f.git('merge', '--no-edit', target);
+  for (const [actual, expected] of [
+    [[fail.base.tree, fail.candidate.tree, fail.checker, fail.base.map, fail.candidate.map],
+      [f.git('rev-parse', target + '^{tree}'), f.git('rev-parse', 'HEAD^{tree}'), sha256(scorerSource), mapHash, sha256(f.read(mapFile))]],
+    [[fail.paths, fail.deltas], [[mapFile, testFile],
+      { app: { total: 3, production: 0, tests: 3 }, project: { total: 1, production: 0, tests: 0 } }]],
+    [[fail.base.findings, fail.candidate.findings, fail.candidate.totals],
+      [{}, { 'structure/test_proportion [["app"],"app"]': 1 }, { ...zero, structure: 1 }]],
+    [[pass.verdict, fail.verdict, unknown.verdict, unknown.base.totals, unknown.paths], ['pass', 'fail', 'unknown', null, null]],
+  ]) assert.deepEqual(actual, expected);
   assert.doesNotMatch(workflow, /pull_request\.head\.sha/);
   assert.doesNotMatch(source('../.github/workflows/hull.yml'), /pull_request\.head\.sha/);
 });
 scenario('Action: new branch uses the merge base with the default branch', f => {
   f.alter('budget = 100', 'budget = 1000');
-  const base = f.baseline({ '.hull/hull.mjs': source('./hull.mjs'), stray: 'x\n' });
+  const base = f.baseline({ '.hull/hull.mjs': scorerSource, stray: 'x\n' });
   f.alter('budget = 20', 'budget = 22');
   f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ 'default-only': 'x\n' }));
-  f.git('checkout', '-qb', 'feature', base);
+  feature(f, base);
   f.alter('budget = 20', 'budget = 21');
   f.baseline({ 'feature-only': 'x\n' });
 
-  const runner = path.join(f.root, '.git', 'runner');
-  const modules = path.join(runner, 'hull', 'node_modules');
+  const runner = path.join(f.root, '.git', 'runner'), modules = path.join(runner, 'hull', 'node_modules');
   fs.mkdirSync(modules, { recursive: true });
-  const marked = createRequire(import.meta.url).resolve('marked/package.json');
-  fs.symlinkSync(path.dirname(marked), path.join(modules, 'marked'), 'dir');
+  const marked = path.dirname(createRequire(import.meta.url).resolve('marked/package.json'));
+  fs.symlinkSync(marked, path.join(modules, 'marked'), 'dir');
   const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, '');
   for (const eventBase of ['0'.repeat(40), base]) {
     const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], {
@@ -341,17 +354,14 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
         ...process.env, RUNNER_TEMP: runner, HULL_BASE: eventBase, HULL_DEFAULT_BRANCH: 'default/lane',
       },
     });
-    assert.ifError(result.error);
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /^LOOSENED app budget 20 -> 21$/m);
-    assert.match(result.stderr, /^REGRESSION structure 1 -> 2$/m);
+    matchAll(messages(expectResult(result, 1, true)), /^LOOSENED app budget 20 -> 21$/m, /^REGRESSION structure 1 -> 2$/m);
   }
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
 scenario('first baseline commit and explicit base without Hull', f => {
   const base = f.commit('Survey', { [mapFile]: null });
   f.baseline({ [mapFile]: map });
-  assert.doesNotMatch(f.expect(0, 'check', '--base', base).stdout, /^LOOSENED /m);
+  assert.doesNotMatch(messages(f.expect(0, 'check', '--base', base)), /^LOOSENED /m);
   f.expect(1, 'check', '--base', 'missing-ref');
 });
 scenario('init using another state directory leaves the checkout alone', (f, t) => {
@@ -379,10 +389,10 @@ for (const [name, before, after, diagnostic] of [
 });
 test('init contract: malformed map exception is documented', () => {
   assert.match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./);
-  assert.match(source('./hull.mjs'), /\/\/ .*A malformed map fails validation before the baseline write\./);
+  assert.match(scorerSource, /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
 scenario('outside consumer installs Hull from the template', f => {
-  f.baseline({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': source('./hull.mjs'),
+  f.baseline({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': scorerSource,
     '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
   assert.deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
   execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
