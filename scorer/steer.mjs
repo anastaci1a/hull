@@ -53,6 +53,7 @@ function parseMap(source, migration) {
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields];
   const fields = ['role', 'paths', 'budget', 'page', 'production', 'tests', ...lists];
+  const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
   for (const [name, component] of Object.entries(components)) {
     const { role, paths, budget, page } = component;
     assert(Object.keys(component).every(key => fields.includes(key)) &&
@@ -66,7 +67,7 @@ function parseMap(source, migration) {
         'invalid ' + field + ' paths for component ' + name);
     }
   }
-  return { docs: top.docs, components };
+  return { docs: top.docs, components, declaredProduction };
 }
 
 function pathsAgree(left, right, relation = 'contains') {
@@ -341,7 +342,7 @@ function documentation(files, map, entries, add) {
   }
 }
 
-function* loosening(before, after, notes, inputsChanged) {
+function* loosening(before, after, notes) {
   const prior = Object.values(before.components);
   const priorPaths = prior.flatMap(component => component.paths);
   const budget = components => components.reduce((total, component) => total + component.budget, 0);
@@ -355,13 +356,6 @@ function* loosening(before, after, notes, inputsChanged) {
       else yield 'new component ' + name + ' needs Hull-New';
     } else {
       if (component.budget > previous.budget) yield name + ' budget ' + previous.budget + ' -> ' + component.budget;
-      for (const field of ['public', 'deps']) if (previous[field]) {
-        const known = new Set(previous[field]);
-        for (const value of new Set(component[field])) if (!known.has(value)) yield name + ' adds ' + field + ' ' + value;
-      }
-      for (const field of ['uses', 'commands', 'config'])
-        if (!new Set(component[field]).isSupersetOf(new Set(previous[field])) && !inputsChanged(previous.paths))
-          yield name + ' drops ' + field + ' without changing owned files';
       for (const glob of added(component.production, previous.production)) yield name + ' adds production path ' + glob;
       for (const glob of added(previous.tests, component.tests)) yield name + ' drops test path ' + glob;
     }
@@ -499,18 +493,21 @@ function main(args) {
   }
   const notes = new Map([...git(repo, 'log', '--format=%B', target + '..' + head, '--', mapFile)
     .matchAll(/^Hull-New: ([a-z][a-z0-9_-]*) (\S.*)$/gm)].map(([, name, reason]) => [name, reason]));
-  const changed = [...new Set([...before.keys(), ...files.keys()])].filter(file =>
-    file !== mapFile && file !== scoreFile && contentId(before.get(file)) !== contentId(files.get(file)));
-  for (const change of loosening(priorMap, map, notes, paths => changed.some(file => matches(paths, file))))
-    fail('LOOSENED ' + change);
+  const mapOnly = contentId(before.get(mapFile)) !== contentId(files.get(mapFile)) &&
+    !new Set([...before.keys(), ...files.keys()]).values().some(file => file !== mapFile && file !== scoreFile &&
+      matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
+  for (const change of loosening(priorMap, map, notes)) fail('LOOSENED ' + change);
   for (const [identity, amount] of occurrences) {
     const limit = previous.occurrences.get(identity) ?? 0;
     if (amount <= limit) continue;
     fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
-  for (const category of Object.keys(score)) {
-    if (score[category] !== null && previous.score[category] !== null && score[category] > previous.score[category])
-      fail('REGRESSION ' + category + ' ' + previous.score[category] + ' -> ' + score[category], console.error);
+  for (const [category, value] of Object.entries(score)) {
+    const limit = previous.score[category];
+    if (value === null || limit === null) continue;
+    if (value > limit) fail('REGRESSION ' + category + ' ' + limit + ' -> ' + value, console.error);
+    if (mapOnly && value < limit && ['duplicateOwners', 'reachIns', 'components'].includes(category))
+      fail('LOOSENED ' + category + ' ' + limit + ' -> ' + value + ' without changing implementation');
   }
 }
 

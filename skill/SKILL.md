@@ -19,4 +19,4 @@ List qualified symbols in names. Prefix public and uses with command:, config:, 
 
 Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
 
-Finding counts and component count may only fall or stay level. Review a commit line `Hull-New: component reason` for each new owner. Growth or a looser map requires a separately approved baseline. Test lines cannot exceed production per owner. Run init to record the measured score.
+Counts may only fall or stay level. Map edits that lower duplicate owners, reach-ins, or component count require changing production files under the accepted map or baseline approval. Review `Hull-New: component reason` for new owners. Growth or other map loosening requires baseline approval. Test lines cannot exceed production per owner. Run init to record the score.

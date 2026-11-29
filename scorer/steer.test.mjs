@@ -22,12 +22,13 @@ function component(name, fields) {
   });
   return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
-const map = 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
-  paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage,
+const fixtureMap = (app = {}, project = {}) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
+  paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage, ...app,
 }) + component('project', {
   paths: ['docs/**', '.steer/**', '.gitignore'], names: ['project.read', 'project.write'],
-  public: ['name:project.read'], budget: 100, page: projectPage,
+  public: ['name:project.read'], budget: 100, page: projectPage, ...project,
 });
+const map = fixtureMap();
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
 const declaration = '---\nsteer_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
@@ -98,17 +99,14 @@ const structureRows = [
   ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
   ['overlap without a matching file', alter('"docs/**", ".steer/**"', '"src/*/unused", "docs/**", ".steer/**"'),
     'duplicateOwners/overlapping_paths'],
-  ['budget counts final unterminated and blank lines',
-    alter('budget = 20', 'budget = 2', { [main]: 'first\n\nlast' }), 'budget_overrun'],
-  ['test lines exceed production',
-    alter('tests = []', testsField('src/spec/example.js'), { 'src/spec/example.js': 'one\ntwo\n' }), 'test_proportion'],
+  ['budget counts final unterminated and blank lines', alter('budget = 20', 'budget = 2', { [main]: 'first\n\nlast' }), 'budget_overrun'],
+  ['test lines exceed production', alter('tests = []', testsField(testFile), { [testFile]: 'one\ntwo\n' }), 'test_proportion'],
   ['test and production line equality', alter('tests = []', testsField(testFile), { [testFile]: 'one\n' }), null],
   ['zero production gives no test allowance',
     alter(production + '\ntests = []', 'production = []\n' + testsField(testFile), { [testFile]: 'one\n' }), 'test_proportion'],
   ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null],
   ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null],
-  ['one segment wildcard stops before nested files',
-    alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x' }), 'unmapped_file'],
+  ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x' }), 'unmapped_file'],
   ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null],
   ['deleted tracked files leave the inventory', tracked({ 'old.txt': 'x' }, { 'old.txt': null }), null],
   ['a tracked file replaced by a directory counts only its unmapped leaf',
@@ -119,8 +117,7 @@ const structureRows = [
   ['missing declaration', alter('uses = []\n', ''), 'unverified_coverage', true],
   ['public use with dependency', alter(use(), use('read')), null],
   ['distinct private use with dependency', alter(use(), use('write', 'write')), 'reachIns/reach_in'],
-  ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(),
-    'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
+  ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ];
 const docsRows = [
   ['missing component page', f => f.alter('page = "docs/app.md"', ''), ['missing_page', 'orphan_page']],
@@ -208,55 +205,62 @@ for (const [name, input, target = appPage] of [
 
 const appPaths = '["src/**"]';
 const future = component('future', { paths: ['future/**'], page: appPage });
-for (const [name, before, after, finding, seed] of [
-  ['raised budget', 'budget = 20', 'budget = 21', 'app budget 20 -> 21'],
-  ['wider path with no new files', appPaths, '["src/**", "unused/**"]', 'app adds path unused/**'],
-  ['wildcard broadening', appPaths, '["**"]', 'app adds path **'],
+const mapEdit = (before, after, initial = map) => [initial, initial.replace(before, after)];
+const recursive = before => mapEdit(before, appPaths, map.replace(appPaths, before));
+const privateUse = { uses: ['name:project.write'] };
+const publicUse = { uses: ['name:project.read'] };
+const claims = { commands: ['npm test'], config: ['app.mode'] };
+const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
+for (const [name, before, after, finding, ownership] of [
+  ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'app budget 20 -> 21'],
+  ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
+  ['wildcard broadening', ...mapEdit(appPaths, '["**"]'), 'app adds path **'],
   ['new component', map, map + future, 'new component future needs Hull-New'],
-  ['removed docs inventory', '"docs/**",', '', 'drops docs pattern docs/**'],
-  ['adds a public name', 'public = []', 'public = ["command:npm test"]', 'app adds public command:npm test'],
-  ['adds a dependency', 'deps = []', 'deps = ["app"]', 'project adds deps app'],
-  ['narrower path', appPaths, '["src/*"]'],
-  ['extra path already covered', appPaths, '["src/**", "src/*"]'],
-  ['equivalent recursive path replaces two depth ranges', '["src/*", "src/*/**"]', appPaths, null, true],
-  ['equivalent recursive path replaces three depth ranges', '["src/*", "src/*/*", "src/*/*/**"]', appPaths, null, true],
-  ['recursive path adds a missing intermediate depth', '["src/*", "src/*/*/**"]', appPaths, 'app adds path src/**', true],
-  ['literal name cannot cover a wildcard at the same depth', '["src/main.js", "src/*/**"]', appPaths, 'app adds path src/**', true],
-  ['lower budget', 'budget = 20', 'budget = 1'],
-]) scenario('map loosening: ' + name, f => {
-  if (seed) f.alter(appPaths, before);
-  const initial = f.read(mapFile);
+  ['removed docs inventory', ...mapEdit('"docs/**",', ''), 'drops docs pattern docs/**'],
+  ['adds a public name', fixtureMap(privateUse),
+    fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }), ...reduction('reachIns')],
+  ['adds a dependency', fixtureMap({ ...publicUse, deps: [] }), fixtureMap(publicUse), ...reduction('reachIns')],
+  ['narrower path', ...mapEdit(appPaths, '["src/*"]')],
+  ['extra path already covered', ...mapEdit(appPaths, '["src/**", "src/*"]')],
+  ['equivalent recursive path replaces two depth ranges', ...recursive('["src/*", "src/*/**"]')],
+  ['equivalent recursive path replaces three depth ranges', ...recursive('["src/*", "src/*/*", "src/*/*/**"]')],
+  ['recursive path adds a missing intermediate depth', ...recursive('["src/*", "src/*/*/**"]'), 'app adds path src/**'],
+  ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'],
+  ['lower budget', ...mapEdit('budget = 20', 'budget = 1')],
+  ['erases uses', fixtureMap(privateUse), map, ...reduction('reachIns')],
+  ...Object.keys(claims).map(field => ['erases ' + field, fixtureMap({}, { [field]: claims[field] }),
+    fixtureMap({ [field]: [] }, { [field]: claims[field] }), ...reduction('duplicateOwners')]),
+  ['deletes command and config claims', fixtureMap({}, claims),
+    fixtureMap({ commands: [], config: [] }, claims), ...reduction('duplicateOwners', '2 -> 0')],
+  ['replaces a role', fixtureMap({}, { role: 'app' }), fixtureMap({}, { role: 'caller' }), ...reduction('duplicateOwners')],
+  ['removes an empty component', map + future, map, ...reduction('components', '3 -> 2')],
+]) scenario((ownership ? 'map-only ownership: ' : 'map loosening: ') + name, f => {
+  f.put(mapFile, before);
   f.expect(0, 'init');
-  f.alter(before, after);
+  f.put(mapFile, after);
   assert.doesNotMatch(f.expect(0, 'check').stdout, /^LOOSENED /m);
-  f.put(mapFile, initial);
-  f.baseline();
-  f.alter(before, after);
-  const result = f.expect(finding ? 1 : 0, 'check');
-  if (!finding) return assert.doesNotMatch(result.stdout, /^LOOSENED /m);
-  assert.ok(result.stdout.includes('LOOSENED ' + finding + '\n'), result.output);
-});
-for (const [field, claim] of [['uses', use('write')], ['commands', 'commands = ["npm test"]'],
-  ['config', 'config = ["app.mode"]']]) scenario('a map-only edit cannot erase ' + field, f => {
-  f.baseline({ [mapFile]: map.replace(field + ' = []', claim) });
-  f.alter(claim, field + ' = []');
-  assert.ok(f.expect(1, 'check').stdout.split('\n').includes('LOOSENED app drops ' + field + ' without changing owned files'));
-  f.put(main, 'const noUse = true;\n');
-  f.expect(0, 'check');
+  const base = f.baseline({ [mapFile]: before });
+  f.put(mapFile, after);
+  const checkMap = (...args) => {
+    const { stdout } = f.expect(finding ? 1 : 0, 'check', ...args);
+    assert.ok(finding ? stdout.split('\n').includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(stdout), stdout);
+  };
+  checkMap();
+  if (!ownership) return;
+  f.commit('Edit map and documentation', { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' });
+  checkMap('--base', base);
+  f.commit('Change implementation', { [main]: 'const consolidated = true;\n' });
+  f.expect(0, 'check', '--base', base);
 });
 
 for (const [name, before, after, category, counts, note] of [
-  ['structure rises when docs fall', { 'docs/app.md': '# App\n\n### Features\n' },
-    { 'docs/app.md': '# App\n\n## Features\n', stray: 'x\n' }, 'structure', '0 -> 1'],
-  ['docs rises when structure falls', { stray: 'x\n' },
-    { stray: null, 'docs/project.md': '# Project\n\n[Missing](missing.md)\n' }, 'docs', '0 -> 1'],
+  ['structure rises when docs fall', { [appPage]: '# App\n\n### Features\n' }, { [appPage]: appBody, stray: 'x\n' }, 'structure', '0 -> 1'],
+  ['docs rises when structure falls', { stray: 'x\n' }, { stray: null, [projectPage]: projectTitle + '[Missing](missing.md)\n' }, 'docs', '0 -> 1'],
   ['structure rises from 1 to 2', { stray1: 'x\n' }, { stray2: 'x\n' }, 'structure', '1 -> 2'],
   ['docs rises from 1 to 2', { 'docs/orphan1.md': '# Orphan\n' }, { 'docs/orphan2.md': '# Orphan\n' }, 'docs', '1 -> 2'],
-  ['duplicate owners rise as lines fall', { 'src/main.js': 'one\ntwo\n' },
-    { 'src/main.js': 'one\n', [mapFile]: map.replace('role = "project"', 'role = "app"') }, 'duplicateOwners', '0 -> 1'],
+  ['duplicate owners rise as lines fall', { [main]: 'one\ntwo\n' }, { [main]: 'one\n', [mapFile]: fixtureMap({}, { role: 'app' }) }, 'duplicateOwners', '0 -> 1'],
   ['reach-ins rise', {}, { [mapFile]: map.replace(use(), use('write')) }, 'reachIns', '0 -> 1'],
-  ['component count with Hull-New still ratchets', {},
-    { [mapFile]: map + future }, 'components', '2 -> 3',
+  ['component count with Hull-New still ratchets', {}, { [mapFile]: map + future }, 'components', '2 -> 3',
     'Hull-New: future Own isolated work'],
 ]) scenario('ratchet: ' + name, f => {
   const base = f.baseline(before);
@@ -352,8 +356,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
 scenario('first baseline commit and explicit base without Steer', f => {
   const base = f.commit('Survey', { [mapFile]: null });
   f.baseline({ [mapFile]: map });
-  const candidate = f.expect(0, 'check', '--base', base);
-  assert.doesNotMatch(candidate.stdout, /^LOOSENED /m);
+  assert.doesNotMatch(f.expect(0, 'check', '--base', base).stdout, /^LOOSENED /m);
   f.expect(1, 'check', '--base', 'missing-ref');
 });
 scenario('init using another state directory leaves the checkout alone', (f, t) => {
