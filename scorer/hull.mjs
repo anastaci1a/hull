@@ -24,7 +24,7 @@ function localTarget(file, href) {
   return { target, hash: hash ? decodeURIComponent(hash) : '' };
 }
 const markdownPage = file => /\.(md|markdown|mdown|mkd|mkdn|mkdown)$/i.test(file);
-const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml';
+const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml', noMap = { components: {}, declaredProduction: [] };
 const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]';
@@ -97,13 +97,13 @@ function addsCoverage(previous, glob) {
   return false;
 }
 
-const git = (root, args, encoding = 'utf8', input) => execFileSync('git', args, {
+const git = (root, args, encoding = 'utf8', input) => execFileSync('git', ['--no-replace-objects', ...args], {
+  env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' },
   cwd: root, encoding, input, maxBuffer: 64 * 1024 * 1024, stdio: ['pipe', 'pipe', 'pipe'],
 });
 const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
 const blob = (mode, bytes) => mode === '120000'
-  ? { mode, link: bytes.toString('utf8'), linkHash: 'link:' + digestOf({ bytes }) }
-  : { mode, bytes };
+  ? { mode, link: bytes.toString('utf8'), linkHash: 'link:' + digestOf({ bytes }) } : { mode, bytes };
 function inventory(root, tree, strictPaths = false) {
   const decoder = strictPaths && new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
   const list = (...args) => (decoder ? decoder.decode(git(root, args, null)) : git(root, args)).split('\0').filter(Boolean);
@@ -111,9 +111,8 @@ function inventory(root, tree, strictPaths = false) {
   for (const row of tree ? list('ls-tree', '-rz', tree) : list('ls-files', '-z', '--stage')) {
     const tab = row.indexOf('\t'), file = row.slice(tab + 1);
     const [mode, second, third] = row.slice(0, tab).split(' ');
-    const oid = tree ? third : second;
-    if (mode === '160000') files.set(file, { mode, gitlink: oid });
-    else if (tree) blobs.push([mode, oid, file]);
+    if (mode === '160000') files.set(file, { mode, gitlink: tree ? third : second });
+    else if (tree) blobs.push([mode, third, file]);
     else names.add(file);
   }
   if (tree && blobs.length) {
@@ -202,7 +201,7 @@ function structure(files, components, entries, ownersOf, add) {
   for (const [name, { budget, productionbudget }] of entries) {
     const { total, production, tests } = totals.get(name);
     const used = budget === undefined ? production : total, limit = budget ?? productionbudget;
-    if (used > limit) add('budget_overrun', name, used + ' lines > ' + limit, [name]);
+    if ((totals.get(name).spare = limit - used) < 0) add('budget_overrun', name, used + ' lines > ' + limit, [name]);
     if (tests > production) add('test_proportion', name, tests + ' test lines > ' + production + ' production lines', [name]);
   }
   return totals;
@@ -380,9 +379,7 @@ function atomicWrite(file, content) {
     fs.writeFileSync(temp, content, { flag: 'wx', mode: current ? current.mode & 0o777 : 0o666 });
     if (current) fs.chmodSync(temp, current.mode & 0o777);
     fs.renameSync(temp, file);
-  } finally {
-    fs.rmSync(temp, { force: true });
-  }
+  } finally { fs.rmSync(temp, { force: true }); }
 }
 function stampPages(root, files, requested) {
   requested.map(file => {
@@ -394,7 +391,6 @@ function stampPages(root, files, requested) {
     return [path.join(root, file), open + stamp.rows.join('') + close + body];
   }).forEach(([file, content]) => atomicWrite(file, content));
 }
-
 function main(verb, tail, receipt) {
   const options = new Map(), pages = [], tokens = tail.values();
   for (const arg of tokens) {
@@ -429,22 +425,27 @@ function main(verb, tail, receipt) {
   if (alternate) regularFile(stateMap, fs.lstatSync(stateMap).isFile());
   const map = parseMap(alternate ? fs.readFileSync(stateMap, 'utf8') : text(files, mapFile), files);
   if (verb === 'stamp') return stampPages(repo, files, pages);
-  if (before && !before.has(mapFile) && before.has(scoreFile)) throw new Error('accepted tree lacks ' + mapFile);
-  const priorMap = before?.has(mapFile) && parseMap(text(before, mapFile), before, map.components);
-  const previous = priorMap && measure(before, priorMap, receipt.base);
-  const current = measure(files, map, candidate, previous ? moves(before, files) : undefined, record);
+  const adoption = !before?.has(mapFile), priorMap = adoption ? noMap : parseMap(text(before, mapFile), before, map.components);
+  if (before && adoption) {
+    assert.equal(git(repo, ['rev-parse', '--is-shallow-repository']).trim(), 'false', 'incomplete target history');
+    const walk = (...args) => git(repo, ['-c', 'core.commitGraph=false', 'rev-list', ...args]);
+    walk('--objects', '--filter=blob:none', '--missing=error', '--quiet', target);
+    assert(!walk('-1', '--full-history', target, '--', mapFile), 'target history contains ' + mapFile);
+  }
+  const previous = adoption ? new Map() : measure(before, priorMap, receipt.base);
+  const current = measure(files, map, candidate, adoption ? undefined : moves(before, files), record);
   if (!receipt) {
     record('COVERAGE ' + JSON.stringify(candidate.useCoverage) + '\nSCORE ' + JSON.stringify(candidate.totals));
     return atomicWrite(path.join(state, 'score.json'),
       JSON.stringify({ ...candidate.totals, identities: candidate.findings }, null, 2) + '\n');
   }
-  if (candidate.totals.reachIns === null) process.exitCode = 1;
-  if (!previous) return;
+  if (!before) return;
   receipt.deltas = Object.fromEntries([...union(previous, current)].sort().map(name => {
     const before = previous.get(name) ?? {}, after = current.get(name) ?? {};
     return [name, Object.fromEntries(['total', 'production', 'tests'].map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]))];
   }));
-  const fail = message => { record(message); process.exitCode = 1; };
+  let verdict = 'pass';
+  const fail = message => { record(message); verdict = 'fail'; };
   const policy = component => component?.budget ?? (component ? 'production:' + component.productionbudget : null);
   const changes = Object.keys(receipt.deltas).map(name => [name, policy(priorMap.components[name]), policy(map.components[name])])
     .filter(([, old, next]) => old !== next);
@@ -456,47 +457,46 @@ function main(verb, tail, receipt) {
     const prefix = JSON.stringify(edge) + ' ', key = process.env.HULL_REVIEW_KEY;
     if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
       verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
-    else fail('LOOSENED budget requires signed review');
+    else if (!adoption || current.values().some(owner => owner.spare)) fail('LOOSENED budget requires signed review');
   }
-  for (const [name, { production, tests }] of current) {
+  for (const [name, { production, tests, spare }] of current) {
     const cap = map.components[name].productionbudget;
     if (cap !== undefined && (production > cap || tests > production)) fail('LOOSENED production budget contract ' + name);
+    else if (adoption && spare < 0) fail('ADOPTION charge exceeds budget ' + name);
   }
   const mapOnly = receipt.base.map !== candidate.map &&
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
-  checkLoosening(priorMap, map, message => fail('LOOSENED ' + message));
+  if (!adoption) checkLoosening(priorMap, map, message => fail('LOOSENED ' + message));
   if (mapOnly) for (const [caller, { uses }] of Object.entries(priorMap.components))
     for (const [token, owner] of uses ?? []) if (owner && map.components[caller]?.uses?.get(token) !== owner)
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
-    const limit = receipt.base.findings[identity] ?? 0;
+    const limit = (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
   for (const [category, value] of Object.entries(candidate.totals)) {
-    const limit = receipt.base.totals[category];
+    const limit = (receipt.base.totals ?? candidate.totals)[category];
     if (value === null || limit === null) continue;
     if (value > limit) fail('REGRESSION ' + category + ' ' + limit + ' -> ' + value);
     if (mapOnly && value < limit && ['duplicateOwners', 'reachIns', 'components'].includes(category))
       fail('LOOSENED ' + category + ' ' + limit + ' -> ' + value + ' without changing implementation');
   }
-  if (candidate.tree && receipt.base.totals.reachIns !== null && candidate.totals.reachIns !== null)
-    receipt.verdict = process.exitCode ? 'fail' : 'pass';
+  if (candidate.tree && receipt.base.totals?.reachIns !== null && candidate.totals.reachIns !== null)
+    receipt.verdict = verdict;
 }
 
 const [verb = 'check', ...tail] = process.argv.slice(2);
 const snapshot = () => ({ tree: null, map: null, findings: null, totals: null });
 const receipt = verb === 'check' && {
-  checker: null, base: snapshot(), candidate: snapshot(), paths: null, deltas: null,
-  verdict: 'unknown', diagnostics: [],
+  checker: null, base: snapshot(), candidate: snapshot(), paths: null, deltas: null, verdict: 'unknown', diagnostics: [],
 };
 const record = receipt ? (...parts) => receipt.diagnostics.push(parts.join(' ').trimEnd()) : console.log;
-try {
-  main(verb, tail, receipt);
-} catch (error) {
-  const message = error.stderr?.toString().trim() || error.stdout?.toString().trim() || error.message;
-  if (receipt) receipt.diagnostics.push(message);
-  else console.error(message);
+try { main(verb, tail, receipt); } catch (error) {
+  (receipt ? record : console.error)(error.stderr?.toString().trim() || error.stdout?.toString().trim() || error.message);
   process.exitCode = 1;
 }
-if (receipt) console.log(JSON.stringify(receipt));
+if (receipt) {
+  process.exitCode = Number(receipt.verdict !== 'pass');
+  console.log(JSON.stringify(receipt));
+}

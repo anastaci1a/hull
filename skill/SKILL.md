@@ -5,7 +5,7 @@ description: Install the Hull ratchet for Git structure and maintained Markdown.
 # Hull
 
 ## Install
-Use Node 22 or later. Copy Hull's `template/map.toml` to `.hull/map.toml` and `scorer/hull.mjs` to `.hull/hull.mjs`. Ignore `.hull/node_modules/`. Run `npm install --prefix .hull --no-save --package-lock=false --ignore-scripts marked@15.0.12`, then `node .hull/hull.mjs init`.
+Use Node 22 or later. Copy Hull's `template/map.toml` to `.hull/map.toml` and `scorer/hull.mjs` to `.hull/hull.mjs`. Ignore `.hull/node_modules/`. Run `npm install --prefix .hull --no-save --package-lock=false --ignore-scripts marked@15.0.12`, then `node .hull/hull.mjs init`. Set each cap to its measured charge in the first `check --base REF` receipt, or obtain signed approval for headroom.
 
 A malformed map fails validation before the score is written. Review initial findings. Copy `template/hull.yml` with `cp -L` into the approved workflow or job. Rerun init and commit the map, score, scorer and workflow together.
 
