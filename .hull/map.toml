@@ -12,5 +12,5 @@ config = [".hull/map.toml#components", ".hull/map.toml#components.*.role",
 deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []
-budget = 1007
+budget = 1079 # review-required verified-use ratchet controls from the localica stress test (decision hull-uses-model-1840)
 page = "skill/SKILL.md"

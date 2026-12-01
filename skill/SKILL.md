@@ -17,9 +17,9 @@ Give each Git file, kebab-case role, full command and qualified config key one o
 
 In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.
 
-List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review coverage, including dynamic uses. Omit incomplete lists to mark coverage unverified. For freshness, use a root-relative hull_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update hull_hash.
+List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review dynamic uses too. Receipts count all caller inventories as unchecked. Empty uses lists declare zero uses. Missing lists leave reach-ins unknown. Map-only edits must preserve each existing caller, token and resolved owner.
 
-Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
+For freshness, use a root-relative hull_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update hull_hash. Check compares the checkout with HEAD. Check --base REF compares the integrated tree with REF. CI checks the PR merge against its target, or pushes against the previous commit or default branch merge base.
 
 Before changing code, inventory repeated logic, implement it once and use it everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Counts must never increase. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Tests cannot exceed production per owner. Run init to record the score.
 

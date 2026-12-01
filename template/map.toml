@@ -3,7 +3,6 @@ role = "application"
 paths = ["src/**", "test/**", "docs/**", ".hull/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
 production = ["src/**", ".hull/hull.mjs"]
 tests = ["test/**"]
-nonhandwritten = []
 commands = ["npm test"]
 config = ["package.json#scripts.test"]
 deps = []

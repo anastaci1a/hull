@@ -17,9 +17,7 @@ function expectResult(result, status, check = false) {
   assert.ifError(result.error);
   assert.equal(result.status, status, stdout + stderr);
   if (check) assert.equal(stderr, '');
-  const payload = check ? stdout : /^SCORE (.+)$/m.exec(stdout)?.[1];
-  const score = payload === undefined ? null : JSON.parse(payload);
-  return check ? score : { stdout, stderr, score };
+  return check ? JSON.parse(stdout) : result;
 }
 const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = fs.readFileSync(scorer, 'utf8');
 const workflow = source('../template/hull.yml');
@@ -32,16 +30,19 @@ const field = (key, value) => key + ' = ' + (Array.isArray(value)
 function component(name, fields) {
   const defaults = { role: name, production: [], tests: [], commands: [], config: [],
     names: [], deps: [], public: [], uses: [], budget: 20 };
-  return '\n[components.' + name + ']\n' + Object.entries({ ...defaults, ...fields }).map(([key, value]) => field(key, value)).join('\n') + '\n';
+  const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) => value === undefined ? '' : field(key, value));
+  return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
-const fixtureMap = (app = {}, project = {}) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
+const fixtureMap = (app = {}, project = {}, [caller = 'app', provider = 'project'] = []) =>
+  'docs = [\n  "docs/**", # maintained pages\n]\n' + component(caller, {
   paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage, ...app,
-}) + component('project', {
+}) + (project ? component(provider, {
   paths: ['docs/**', '.hull/**', '.gitignore'], names: ['project.read', 'project.write'],
   public: ['name:project.read'], budget: 100, page: projectPage, ...project,
-});
+}) : '');
 const map = fixtureMap();
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
+const coverage = uncheckedCallerInventories => ({ basis: 'declared', uncheckedCallerInventories });
 const declaration = '---\nhull_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
 const scenario = (name, run) => test(name, t => {
@@ -62,6 +63,7 @@ const scenario = (name, run) => test(name, t => {
   const edit = (files = {}) => Object.entries(files).forEach(([file, content]) => put(file, content));
   const expect = (status, verb, ...args) => expectResult(
     spawnSync(process.execPath, [scorer, verb, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, HULL_REVIEW_KEY: publicKey } }), status, verb === 'check');
+  const check = (status, base) => expect(status, 'check', ...(base ? ['--base', base] : []));
   function commit(message, changes, initialize = false) {
     edit(changes);
     if (initialize) expect(0, 'init');
@@ -75,10 +77,15 @@ const scenario = (name, run) => test(name, t => {
     edit({ [file]: current.replace(old, replacement), ...changes });
   }
   const baseline = changes => commit('Install baseline', changes, true);
+  function review(base, status, changes, message = 'Install baseline') {
+    if (message === 'Install baseline') baseline(changes);
+    else commit(message, changes);
+    return check(status, base);
+  }
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody,
     [projectPage]: projectTitle + '[App](app.md#features)\n' });
-  return run({ root, git, put, read, recorded, edit, expect, commit, alter, baseline }, t);
+  return run({ root, git, put, read, recorded, edit, expect, check, commit, alter, baseline, review }, t);
 });
 const put = (file, content) => f => f.put(file, content);
 const alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
@@ -154,17 +161,18 @@ const docsRows = [
 for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]]) {
   for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
-    const { stdout, stderr, score: emitted } = f.expect(0, 'init');
+    const { stdout, stderr } = f.expect(0, 'init');
     const expected = [kinds].flat().filter(Boolean).map(kind => kind.includes('/') ? kind : category + '/' + kind).sort();
     const score = { ...zero };
     for (const kind of expected) score[kind.split('/')[0]]++;
     if (unverified) score.reachIns = null;
-    assert.deepEqual(emitted, score, stdout + stderr);
+    assert.equal(/^COVERAGE (.+)$/m.exec(stdout)?.[1], JSON.stringify(coverage(score.components)), stdout);
+    assert.deepEqual(JSON.parse(/^SCORE (.+)$/m.exec(stdout)[1]), score, stdout + stderr);
     assert.deepEqual([...stdout.matchAll(/^(\w+\/\w+) /gm)].map(match => match[1]).sort(), expected);
     const { identities, ...recorded } = f.recorded();
-    assert.deepEqual(recorded, emitted);
+    assert.deepEqual(recorded, score);
     assert.equal(Object.values(identities).reduce((total, count) => total + count, 0), expected.length);
-    if (unverified) assert.equal(f.expect(1, 'check').candidate.totals.reachIns, null);
+    if (unverified) assert.equal(f.check(1).candidate.totals.reachIns, null);
   });
 }
 for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
@@ -184,9 +192,9 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   assert.match(stampedBytes, /^hull_hash: [a-f0-9]{64}\r$/m);
   assert.equal(stampedBytes.replace(/^hull_hash: [a-f0-9]{64}\r\n/m, ''), original);
   f.baseline();
-  f.expect(0, 'check');
+  f.check(0);
   change(f);
-  const output = messages(f.expect(1, 'check'));
+  const output = messages(f.check(1));
   matchAll(output, /^docs\/stale_page /m, /^REGRESSION docs 0 -> 1$/m);
   assert.ok(output.includes(detail), output);
 });
@@ -210,7 +218,23 @@ const privateUse = { uses: ['name:project.write'] };
 const publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
-for (const [name, before, after, finding, ownership] of [
+const flatCharges = receipt => assert.ok(Object.values(receipt.deltas).every(delta => delta.total === 0));
+const storeApi = 'store/api.mjs', movedCaller = 'archive/main.js';
+const read = 'store.read', peek = 'store.peek', get = 'store.get';
+const uses = (...names) => ({ uses: names.map(name => 'name:' + name) });
+const exportsOf = (...names) => ({ names, public: uses(...names).uses });
+const storePaths = ['store/**', 'docs/**', '.hull/**', '.gitignore'];
+const bindingMap = (app = {}, store = {}, archive = {}, [caller = 'app', provider = 'store'] = []) =>
+  fixtureMap({ deps: [provider, 'archive'], ...uses(read), ...app },
+    store && { paths: storePaths, production: [storeApi], ...exportsOf(read, peek), ...store }, [caller, provider]) +
+  component('archive', { paths: ['archive/**'], production: ['archive/**'], deps: [provider], page: projectPage, ...archive });
+const bound = bindingMap(), lostRead = 'use binding ["app","name:store.read","store"]';
+const emptyBindings = bindingMap(uses()), localBindings = bindingMap(exportsOf(read), exportsOf(peek));
+const witness = { [main]: 'import { read } from "../store/api.mjs";\nexport const value = read();\n',
+  [storeApi]: 'export const read = () => 7;\n' };
+const callerPath = { paths: ['src/keep.js'], production: [] };
+const takeCallerPath = { paths: ['archive/**', 'src/**'], production: ['archive/**', main] };
+for (const [name, before, after, finding, ownership, sourceChange] of [
   ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main],
   ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map],
   ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'budget requires signed review'],
@@ -228,42 +252,101 @@ for (const [name, before, after, finding, ownership] of [
   ['recursive path adds a missing intermediate depth', ...recursive('["src/*", "src/*/*/**"]'), 'app adds path src/**'],
   ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'],
   ['lower budget', ...mapEdit('budget = 20', 'budget = 1'), 'budget requires signed review'],
-  ['erases uses', fixtureMap(privateUse), map, ...reduction('reachIns')],
+  ['erases uses', fixtureMap(privateUse), map, ['use binding ["app","name:project.write","project"]', reduction('reachIns')[0]], true],
   ...Object.keys(claims).map(field => ['erases ' + field, fixtureMap({}, { [field]: claims[field] }),
     fixtureMap({ [field]: [] }, { [field]: claims[field] }), ...reduction('duplicateOwners')]),
   ['deletes command and config claims', fixtureMap({}, claims),
     fixtureMap({ commands: [], config: [] }, claims), ...reduction('duplicateOwners', '2 -> 0')],
   ['replaces a role', fixtureMap({}, { role: 'app' }), fixtureMap({}, { role: 'caller' }), ...reduction('duplicateOwners')],
   ['removes an empty component', map + future, map, ...reduction('components', '3 -> 2')],
+  ...[
+    ['same public binding', bound, bound],
+    ['additional public binding', bound, bindingMap(uses(read, peek))],
+    ['unlisted source call', emptyBindings, emptyBindings],
+    ['delete public binding', bound, emptyBindings, lostRead],
+    ['delete local binding', localBindings,
+      bindingMap({ ...exportsOf(read), ...uses() }, exportsOf(peek)), 'use binding ["app","name:store.read","app"]'],
+    ['substitute equally legal token', bound, bindingMap(uses(peek)), lostRead],
+    ['transfer public name from store to app', bound, localBindings, lostRead],
+    ['rename provider', bound, bindingMap({}, {}, {}, ['app', 'provider']), lostRead],
+    ['rename caller', bound, bindingMap({}, {}, {}, ['client']), lostRead],
+    ['split public name to existing owner', bound, bindingMap({}, exportsOf(peek), exportsOf(read)), lostRead],
+    ['merge store into app', bound, bindingMap({ paths: ['src/**', ...storePaths], production: [main, storeApi],
+      ...exportsOf(read, peek), deps: ['archive'] }, null, { deps: [] }), lostRead],
+    ['rename token everywhere', bound, bindingMap(uses(get), exportsOf(get, peek)), lostRead],
+    ['reassign caller path and use', bound, bindingMap({ ...callerPath, ...uses() }, {}, { ...takeCallerPath, ...uses(read) }), lostRead],
+    ['reassign caller path only', bound, bindingMap(callerPath, {}, takeCallerPath), 'archive adds path src/**'],
+    ['relocate actual caller and use', bound, bindingMap(uses(), {}, uses(read)), undefined, { [main]: null, [movedCaller]: witness[main] }],
+  ].map(([name, before, after, finding, change]) => [name, before, after, finding, false, change ?? {}]),
 ]) scenario((ownership ? 'map-only ownership: ' : 'map loosening: ') + name, f => {
-  f.put(mapFile, before);
-  f.expect(0, 'init');
+  f.edit({ [mapFile]: before, ...(sourceChange ? witness : {}) });
+  if (!sourceChange) f.expect(0, 'init');
   f.put(mapFile, after);
-  assert.doesNotMatch(messages(f.expect(0, 'check')), /^LOOSENED /m);
+  assert.doesNotMatch(messages(f.check(0)), /^LOOSENED /m);
   const base = f.baseline({ [mapFile]: before });
   f.put(mapFile, after);
   const checkMap = (...args) => {
     const receipt = f.expect(finding ? 1 : 0, 'check', ...args);
-    assert.ok(finding ? receipt.diagnostics.includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(messages(receipt)));
+    if (args.length) assert.equal(receipt.verdict, finding ? 'fail' : 'pass');
+    if (finding) for (const expected of [finding].flat())
+      assert.ok(receipt.diagnostics.includes('LOOSENED ' + expected), messages(receipt));
+    else assert.doesNotMatch(messages(receipt), /^LOOSENED /m);
+    return receipt;
   };
-  checkMap();
+  if (!sourceChange) checkMap();
   if (name === 'raised budget') {
     const head = f.commit('Raise owner limit');
-    const { budget } = f.expect(1, 'check', '--base', base);
+    const { budget } = f.check(1, base);
     assert.deepEqual(budget, { parent: base, candidate: head, tree: f.git('rev-parse', 'HEAD^{tree}'), checker: sha256(scorerSource), changes: [['app', 20, 21]] });
     const body = JSON.stringify(budget) + ' Approved fixture increase';
     const signature = sign(null, Buffer.from(body), privateKey).toString('base64');
     const tag = 'hull-budget/' + base + '/' + head;
     f.git('tag', '-a', tag, head, '-m', 'AAAA ' + body);
-    f.expect(1, 'check', '--base', base);
+    f.check(1, base);
     f.git('tag', '-fa', tag, head, '-m', signature + ' ' + body);
-    assert.equal(f.expect(0, 'check', '--base', base).verdict, 'pass');
+    assert.equal(f.check(0, base).verdict, 'pass');
   }
-  if (!ownership) return;
-  f.commit('Edit map and documentation', { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' });
-  checkMap('--base', base);
-  f.commit('Change implementation', { [main]: 'const consolidated = true;\n' });
-  f.expect(name === 'removes an empty component' ? 1 : 0, 'check', '--base', base);
+  if (!ownership && !sourceChange) return;
+  const changes = sourceChange ?? { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' };
+  if (ownership || before !== after) f.commit('Edit map and fixture', changes);
+  const receipt = checkMap('--base', base);
+  if (ownership) return f.review(base, Number(name === 'removes an empty component'),
+    { [main]: 'const consolidated = true;\n' }, 'Change implementation');
+  const { base: prior, candidate } = receipt;
+  assert.deepEqual([prior.totals.reachIns, candidate.totals.reachIns], [0, 0]);
+  if (name === 'transfer public name from store to app') {
+    assert.deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
+    flatCharges(receipt);
+  }
+});
+
+const numbered = (prefix, count) => Array.from({ length: count }, (_, index) => prefix + index);
+const publicNames = numbered('project.api', 7489), privateKeys = numbered('private.key', 41);
+const extras = { editing: ['browse.style', 'library.filters', 'library.query'], diagnostics: ['provider.diagnostics'] };
+const extraKeys = Object.values(extras).flat();
+const configUses = keys => keys.map(key => 'config:' + key);
+const ownDocs = numbered('documentation.helper', 8);
+const docUses = count => count ? uses(...publicNames.slice(0, 19), ...ownDocs.slice(0, count)).uses : undefined;
+const inventory = (docs, extra) => fixtureMap({ uses: uses(...publicNames).uses.concat(configUses(privateKeys)) },
+  { ...exportsOf(...publicNames), config: privateKeys.concat(extraKeys), budget: 200 }) + [
+  ['documentation', { names: ownDocs, uses: docUses(docs), config: ['documentation.revision' + docs] }],
+  ...Object.entries(extras).map(([name, keys]) => [name, { uses: configUses(extra ? keys : []) }]),
+  ...numbered('owner', 22).map(name => [name, {}]),
+].map(([name, fields]) => component(name, { paths: [name + '/**'], page: projectPage, deps: ['project'], ...fields })).join('');
+for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict] of [
+  ['seed and adoption', false, false, false, [41, 41], 'pass'],
+  ['four additional private uses', false, true, false, [41, 45], 'fail'],
+  ['documentation omitted on both sides', true, true, true, [null, null], 'unknown'],
+  ['restored documentation with four uses on both sides', true, true, false, [45, 45], 'pass'],
+]) scenario('inventory: ' + name, f => {
+  const base = f.baseline({ [mapFile]: inventory(omitDocs ? 0 : 7, baseExtra) + '# Seeded\n' });
+  const receipt = f.review(base, Number(verdict !== 'pass'),
+    { [mapFile]: inventory(omitDocs ? 0 : 8, candidateExtra) + '# Adopted\n' }, 'Adopt inventory');
+  assert.equal(receipt.verdict, verdict);
+  assert.deepEqual([receipt.base, receipt.candidate].map(snapshot => snapshot.totals.reachIns), counts);
+  assert.deepEqual([receipt.base.useCoverage, receipt.candidate.useCoverage], [coverage(27), coverage(27)]);
+  flatCharges(receipt);
+  if (verdict === 'fail') for (const key of extraKeys) assert.match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
 });
 
 for (const [name, before, after, category, counts, note] of [
@@ -278,9 +361,7 @@ for (const [name, before, after, category, counts, note] of [
     'Hull-New: future Own isolated work'],
 ]) scenario('ratchet: ' + name, f => {
   const base = f.baseline(before);
-  if (note) f.commit('Propose ownership\n\n' + note, after);
-  else f.baseline(after);
-  const { base: prior, candidate, diagnostics } = f.expect(counts ? 1 : 0, 'check', '--base', base);
+  const { base: prior, candidate, diagnostics } = f.review(base, counts ? 1 : 0, after, note && 'Propose ownership\n\n' + note);
   assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
   if (!counts) assert.deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
   if (note) assert.ok(diagnostics.includes('LOOSENED budget requires signed review'));
@@ -288,13 +369,12 @@ for (const [name, before, after, category, counts, note] of [
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   const base = f.baseline({ stray: 'bad\n' });
   f.put('stray', null);
-  assert.deepEqual(f.expect(0, 'check').candidate.totals, zero);
+  assert.deepEqual(f.check(0).candidate.totals, zero);
   assert.deepEqual(f.recorded(),
     { ...zero, structure: 1, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
-  f.commit('Accept removal without refreshing cache');
-  f.expect(0, 'check', '--base', base);
+  f.review(base, 0, {}, 'Accept removal without refreshing cache');
   f.put('stray', 'bad again\n');
-  assert.match(messages(f.expect(1, 'check')), /^REGRESSION structure 0 -> 1$/m);
+  assert.match(messages(f.check(1)), /^REGRESSION structure 0 -> 1$/m);
 });
 for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['counts-only baseline is measured', 'edited\n', 1, true],
@@ -308,19 +388,18 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
     f.alter(production + '\n', '', mapFile, { [scoreFile]: '{"structure":1,"docs":0}\n' });
     base = f.commit('Legacy baseline', initial);
     f.put(mapFile, map);
-    f.expect(0, 'check');
+    f.check(0);
   } else base = f.baseline(initial);
   f.edit({ old: null, new: bytes });
   if (followUp) f.baseline();
-  f.commit('Candidate', followUp ? { [main]: 'follow-up\n' } : {});
-  const output = messages(f.expect(status, 'check', '--base', base));
+  const output = messages(f.review(base, status, followUp ? { [main]: 'follow-up\n' } : {}, 'Candidate'));
   if (status) assert.match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
   assert.doesNotMatch(output, /^REGRESSION /m);
 });
 scenario('growing occurrences fail even if category count is equal', f => {
   f.baseline({ [appPage]: '# App\n\n[one](one)\n', [projectPage]: projectTitle + '[other](other)\n' });
   f.edit({ 'docs/app.md': '# App\n\n[one](one) [two](two)\n', 'docs/project.md': '# Project\n' });
-  const receipt = f.expect(1, 'check');
+  const receipt = f.check(1);
   assert.match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
   assert.doesNotMatch(messages(receipt), /^REGRESSION /m);
   assert.equal(receipt.candidate.findings['docs/link [["project"],"docs/app.md"]'], 2);
@@ -333,12 +412,12 @@ for (const exempt of [false, true]) scenario(exempt ? 'reviewed files retain the
   if (exempt) f.put(spec, '');
   const base = f.baseline({ [main]: 'one\ntwo\nthree\n' });
   const target = f.commit('Reduce production lines', { [main]: 'one\n' });
-  if (exempt) assert.deepEqual(f.expect(0, 'check', '--base', base).deltas.app, { total: 0, production: -2, tests: 0 });
+  if (exempt) assert.deepEqual(f.check(0, base).deltas.app, { total: 0, production: -2, tests: 0 });
   const mapHash = sha256(f.read(mapFile));
   feature(f, base);
   f.commit('Add tests', { [spec]: 'one\ntwo\nthree\n', [mapFile]: f.read(mapFile) + '# Test policy\n' });
   const [pass, fail, unknown] = [[0, base], [1, target], [1, 'missing-ref']]
-    .map(([status, ref]) => f.expect(status, 'check', '--base', ref));
+    .map(([status, ref]) => f.check(status, ref));
   assert.match(messages(fail), /^NEW structure\/test_proportion /m);
   f.git('merge', '--no-edit', target);
   const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
@@ -350,7 +429,7 @@ for (const exempt of [false, true]) scenario(exempt ? 'reviewed files retain the
   assert.deepEqual([fail.base.findings, fail.candidate.findings], [{}, { 'structure/test_proportion [["app"],"app"]': 1 }]);
   assert.deepEqual(fail.candidate.totals, { ...zero, structure: 1 });
   assert.deepEqual([pass.verdict, fail.verdict, unknown.verdict, unknown.base.totals, unknown.paths], ['pass', 'fail', 'unknown', null, null]);
-  assert.equal(f.expect(1, 'check').verdict, 'unknown');
+  assert.equal(f.check(1).verdict, 'unknown');
   for (const yaml of [workflow, source('../.github/workflows/hull.yml')]) assert.doesNotMatch(yaml, /pull_request\.head\.sha/);
 });
 scenario('Action: new branch uses the merge base with the default branch', f => {
@@ -377,8 +456,8 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
 scenario('first baseline commit and explicit base without Hull', f => {
   const base = f.commit('Survey', { [mapFile]: null });
   f.baseline({ [mapFile]: map });
-  assert.doesNotMatch(messages(f.expect(0, 'check', '--base', base)), /^LOOSENED /m);
-  f.expect(1, 'check', '--base', 'missing-ref');
+  assert.doesNotMatch(messages(f.check(0, base)), /^LOOSENED /m);
+  f.check(1, 'missing-ref');
 });
 scenario('init using another state directory leaves the checkout alone', (f, t) => {
   const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-external-'));

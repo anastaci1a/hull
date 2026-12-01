@@ -71,7 +71,8 @@ function parseMap(source, files, migration) {
     }
     if (component.nonhandwritten !== undefined) assert(textList(component.nonhandwritten, file =>
       relative(file) && matches(paths, file) && files.get(file)?.bytes), 'invalid nonhandwritten paths for component ' + name);
-    for (const key of ['deps', 'public', 'uses', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
+    for (const key of ['deps', 'public', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
+    if (component.uses) component.uses = new Map(component.uses.map(token => [token, null]));
   }
   return { components, declaredProduction };
 }
@@ -174,6 +175,7 @@ function boundaries(entries, components, report) {
       const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
       if (component.public?.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
       if (!component.uses?.has(name)) continue;
+      component.uses.set(name, owner);
       if (!owner) unverified(caller, 'unresolved use ' + name);
       else if (caller !== owner && ((component.deps && !component.deps.has(owner)) ||
         components[owner].public?.has(name) === false))
@@ -367,7 +369,7 @@ function measure(files, map, facts, moved = new Map(), record) {
   boundaries(entries, map.components, report);
   const components = structure(files, map.components, entries, ownersOf, report('structure'));
   documentation(files, entries, ownersOf, report('docs'));
-  Object.assign(facts, { totals, findings });
+  Object.assign(facts, { totals, findings, useCoverage: { basis: 'declared', uncheckedCallerInventories: entries.length } });
   return components;
 }
 function atomicWrite(file, content) {
@@ -432,8 +434,7 @@ function main(verb, tail, receipt) {
   const previous = priorMap && measure(before, priorMap, receipt.base);
   const current = measure(files, map, candidate, previous ? moves(before, files) : undefined, record);
   if (!receipt) {
-    const coverage = candidate.totals.reachIns === null ? 'unverified' : 'declared';
-    record('COVERAGE ' + coverage + '\nSCORE ' + JSON.stringify(candidate.totals));
+    record('COVERAGE ' + JSON.stringify(candidate.useCoverage) + '\nSCORE ' + JSON.stringify(candidate.totals));
     return atomicWrite(path.join(state, 'score.json'),
       JSON.stringify({ ...candidate.totals, identities: candidate.findings }, null, 2) + '\n');
   }
@@ -465,6 +466,9 @@ function main(verb, tail, receipt) {
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
   checkLoosening(priorMap, map, message => fail('LOOSENED ' + message));
+  if (mapOnly) for (const [caller, { uses }] of Object.entries(priorMap.components))
+    for (const [token, owner] of uses ?? []) if (owner && map.components[caller]?.uses?.get(token) !== owner)
+      fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
     const limit = receipt.base.findings[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
