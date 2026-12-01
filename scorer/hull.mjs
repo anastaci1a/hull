@@ -115,14 +115,26 @@ function inventory(root, tree, strictPaths = false) {
     else if (tree) blobs.push([mode, oid, file]);
     else names.add(file);
   }
-  if (tree) return readBlobs(root, files, blobs);
-  for (const file of list('ls-files', '-z', '--others', '--exclude-standard')) names.add(file);
-  for (const file of [...names.difference(files)].sort()) {
-    const absolute = path.join(root, file);
-    const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
-    if (stat?.isSymbolicLink()) files.set(file, blob('120000', fs.readlinkSync(absolute, { encoding: 'buffer' })));
-    else if (stat?.isFile() && fs.realpathSync(absolute) === absolute)
-      files.set(file, blob(stat.mode & 0o100 ? '100755' : '100644', fs.readFileSync(absolute)));
+  if (tree && blobs.length) {
+    // Read raw blobs so checkout filters and export attributes cannot change the measurement.
+    const body = git(root, ['cat-file', '--batch'], null, blobs.map(([, oid]) => oid).join('\n') + '\n');
+    let start = 0;
+    for (const [mode, oid, file] of blobs) {
+      const end = body.indexOf(10, start);
+      const size = Number(body.toString('ascii', start, end).split(' ')[2]);
+      if (!count(size) || size >= body.length - end) throw new Error('unreadable Git blob ' + oid);
+      files.set(file, blob(mode, body.subarray(end + 1, end + 1 + size)));
+      start = end + size + 2;
+    }
+  } else if (!tree) {
+    for (const file of list('ls-files', '-z', '--others', '--exclude-standard')) names.add(file);
+    for (const file of [...names.difference(files)].sort()) {
+      const absolute = path.join(root, file);
+      const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) files.set(file, blob('120000', fs.readlinkSync(absolute, { encoding: 'buffer' })));
+      else if (stat?.isFile() && fs.realpathSync(absolute) === absolute)
+        files.set(file, blob(stat.mode & 0o100 ? '100755' : '100644', fs.readFileSync(absolute)));
+    }
   }
   return files;
 }
@@ -328,20 +340,6 @@ function checkLoosening(before, after, fail) {
       fail(name + ' adds nonhandwritten path ' + file);
     checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
   }
-}
-// Read raw blobs so checkout filters and export attributes cannot change the measurement.
-function readBlobs(root, files, blobs) {
-  if (!blobs.length) return files;
-  const body = git(root, ['cat-file', '--batch'], null, blobs.map(([, oid]) => oid).join('\n') + '\n');
-  let start = 0;
-  for (const [mode, oid, file] of blobs) {
-    const end = body.indexOf(10, start);
-    const size = Number(body.toString('ascii', start, end).split(' ')[2]);
-    if (!count(size) || size >= body.length - end) throw new Error('unreadable Git blob ' + oid);
-    files.set(file, blob(mode, body.subarray(end + 1, end + 1 + size)));
-    start = end + size + 2;
-  }
-  return files;
 }
 function moves(before, after) {
   function* uniqueChanges(files, other) {
