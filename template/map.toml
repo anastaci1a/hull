@@ -1,5 +1,3 @@
-docs = ["docs/**", "README.md"]
-
 [components.project]
 role = "application"
 paths = ["src/**", "test/**", "docs/**", ".hull/**", ".github/**", ".gitignore", "README.md", "package.json", "package-lock.json"]
