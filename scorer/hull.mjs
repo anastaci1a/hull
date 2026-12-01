@@ -5,7 +5,6 @@ import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
 
-const publication = null;
 const { Marked } = createRequire(import.meta.url)('marked');
 const markdown = new Marked({ gfm: true, extensions: [{
   name: 'displayMath', level: 'block', start: source => source.indexOf('$$'),
@@ -290,21 +289,18 @@ function documentation(files, entries, ownersOf, add) {
     dirs.add(dir);
   function readPage(file) {
     if (cache.has(file)) return cache.get(file);
-    const source = text(files, file), { meta, body } = splitPage(source);
-    const visible = publication?.body(source) ?? body, raw = publication ? source : body;
-    const tokens = markdown.lexer(visible), all = raw === visible ? tokens : markdown.lexer(raw);
-    const headingsOf = list => list.filter(token => token.type === 'heading');
-    const headings = headingsOf(tokens), groups = Map.groupBy(headingsOf(all), token => slug(token.text));
+    const { meta, body } = splitPage(text(files, file)), tokens = markdown.lexer(body);
+    const headings = tokens.filter(token => token.type === 'heading');
+    const groups = Map.groupBy(headings, token => slug(token.text));
     const anchors = new Set([...groups].flatMap(([id, group]) => group.map((_, i) => i ? id + '-' + i : id)));
-    return cache.set(file, { meta, visible, tokens, headings, anchors, refs: references(raw, all) }).get(file);
+    return cache.set(file, { meta, body, tokens, headings, anchors, refs: references(body, tokens) }).get(file);
   }
-  if (publication && !files.get(publication.standard)?.bytes) add('prose', publication.standard, 'missing required standard');
   for (const file of union(dirs, files).values().filter(markdownPage)) {
     if (!files.get(file)?.bytes) { add('link', file, 'expected regular Markdown source'); continue; }
     if (!claims.has(file) && !ownersOf(file).length) add('orphan_page', file);
-    const { meta, visible, tokens, headings, refs } = readPage(file);
-    const content = publication ? publication.prose(file, visible) : visible.replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
-    prose(content, content === visible ? tokens : null, detail => add('prose', file, detail));
+    const { meta, body, tokens, headings, refs } = readPage(file);
+    const content = body.replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
+    prose(content, content === body ? tokens : null, detail => add('prose', file, detail));
     if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
     for (let i = 1; i < headings.length; i++) if (headings[i].depth > headings[i - 1].depth + 1)
       add('prose', file, 'skipped heading level: ' + headings[i].text);
@@ -423,11 +419,9 @@ function main(verb, tail, receipt) {
   if (!tree && !alternate && fs.realpathSync(state) !== state) throw new Error('.hull must be a project directory');
   const files = inventory(repo, tree, Boolean(receipt)), before = base && inventory(repo, base, true);
   const candidate = receipt?.candidate ?? {};
-  const changedPaths = other => [...union(other, files)].filter(file => fileId(other.get(file)) !== fileId(files.get(file))).sort();
   if (receipt) {
-    if (before) receipt.paths = changedPaths(before);
+    if (before) receipt.paths = [...union(before, files)].filter(file => fileId(before.get(file)) !== fileId(files.get(file))).sort();
     if (receipt.paths?.length === 0) candidate.tree ??= base;
-    if (candidate.tree) publication?.bind(repo, files, tree && changedPaths(inventory(repo, null, true)));
     for (const [snapshot, file] of [[receipt.base, before?.get(mapFile)], [candidate, files.get(mapFile)]])
       if (file?.bytes) snapshot.map = digestOf(file);
   }
@@ -445,8 +439,7 @@ function main(verb, tail, receipt) {
     return atomicWrite(path.join(state, 'score.json'),
       JSON.stringify({ ...candidate.totals, identities: candidate.findings }, null, 2) + '\n');
   }
-  if (candidate.totals.reachIns === null || (publication && Object.keys(candidate.findings).some(
-    key => key.startsWith('docs/prose ') || key.startsWith('docs/link ')))) process.exitCode = 1;
+  if (candidate.totals.reachIns === null) process.exitCode = 1;
   if (!previous) return;
   receipt.deltas = Object.fromEntries([...union(previous, current)].sort().map(name => {
     const before = previous.get(name) ?? {}, after = current.get(name) ?? {};
