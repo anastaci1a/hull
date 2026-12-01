@@ -10,7 +10,7 @@ config = [".hull/map.toml#docs", ".hull/map.toml#components", ".hull/map.toml#co
   ".hull/map.toml#components.*.paths", ".hull/map.toml#components.*.production", ".hull/map.toml#components.*.tests",
   ".hull/map.toml#components.*.commands", ".hull/map.toml#components.*.config", ".hull/map.toml#components.*.names",
   ".hull/map.toml#components.*.deps", ".hull/map.toml#components.*.public", ".hull/map.toml#components.*.uses",
-  ".hull/map.toml#components.*.budget", ".hull/map.toml#components.*.page", "markdown.hull_files", "markdown.hull_hash"]
+  ".hull/map.toml#components.*.nonhandwritten", ".hull/map.toml#components.*.budget", ".hull/map.toml#components.*.page", "markdown.hull_files", "markdown.hull_hash"]
 deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []

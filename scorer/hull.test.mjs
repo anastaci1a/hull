@@ -12,15 +12,13 @@ const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const messages = receipt => receipt.diagnostics.join('\n');
 const matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
 function expectResult(result, status, check = false) {
-  const { stdout, stderr } = result, output = stdout + stderr;
+  const { stdout, stderr } = result;
   assert.ifError(result.error);
-  assert.equal(result.status, status, output);
-  if (check) {
-    assert.equal(stderr, '');
-    return JSON.parse(stdout);
-  }
-  const measured = /^SCORE (.+)$/m.exec(stdout);
-  return { stdout, stderr, output, score: measured && JSON.parse(measured[1]) };
+  assert.equal(result.status, status, stdout + stderr);
+  if (check) assert.equal(stderr, '');
+  const payload = check ? stdout : /^SCORE (.+)$/m.exec(stdout)?.[1];
+  const score = payload === undefined ? null : JSON.parse(payload);
+  return check ? score : { stdout, stderr, score };
 }
 const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = fs.readFileSync(scorer, 'utf8');
 const workflow = source('../template/hull.yml');
@@ -46,7 +44,7 @@ const map = fixtureMap();
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 };
 const declaration = '---\nhull_files:\n  - src/main.js\n---\n';
 const spacedDeclaration = declaration.replace('  - src/main.js\n', '  - src/main.js\n\n  - src/second.js\n');
-function fixture(t) {
+const scenario = (name, run) => test(name, t => {
   const root = fs.mkdtempSync(path.join(process.env.HULL_TEST_TMPDIR ?? os.tmpdir(), 'hull-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const git = (...args) => execFileSync('git', [
@@ -80,9 +78,8 @@ function fixture(t) {
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody,
     [projectPage]: projectTitle + '[App](app.md#features)\n' });
-  return { root, git, put, read, recorded, edit, expect, commit, alter, baseline };
-}
-const scenario = (name, run) => test(name, t => run(fixture(t), t));
+  return run({ root, git, put, read, recorded, edit, expect, commit, alter, baseline }, t);
+});
 const put = (file, content) => f => f.put(file, content);
 const alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
 const testsField = file => 'tests = ' + list([file]);
@@ -124,8 +121,8 @@ const structureRows = [
   ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ];
 const docsRows = [
-  ['missing component page', f => f.alter('page = "docs/app.md"', ''), 'missing_page'],
-  ['shared component page keeps its canonical claim', f => f.alter('page = "docs/project.md"', 'page = "docs/app.md"')],
+  ['missing component page', alter('page = "docs/app.md"', ''), 'missing_page'],
+  ['shared component page keeps its canonical claim', alter('page = "docs/project.md"', 'page = "docs/app.md"')],
   ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')],
   ['unowned maintained page', alter('"docs/**", #', '"loose/**", "docs/**", #', { 'loose/page.md': '# Page\n' }),
     ['structure/unmapped_file', 'orphan_page']],
@@ -157,25 +154,22 @@ const docsRows = [
 for (const [category, rows] of [['structure', structureRows], ['docs', docsRows]]) {
   for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
-    const result = f.expect(0, 'init');
+    const { stdout, stderr, score: emitted } = f.expect(0, 'init');
     const expected = [kinds].flat().filter(Boolean).map(kind => kind.includes('/') ? kind : category + '/' + kind).sort();
     const score = { ...zero };
     for (const kind of expected) score[kind.split('/')[0]]++;
     if (unverified) score.reachIns = null;
-    assert.deepEqual(result.score, score, result.output);
-    assert.deepEqual([...result.stdout.matchAll(/^(\w+\/\w+) /gm)].map(match => match[1]).sort(), expected);
+    assert.deepEqual(emitted, score, stdout + stderr);
+    assert.deepEqual([...stdout.matchAll(/^(\w+\/\w+) /gm)].map(match => match[1]).sort(), expected);
     const { identities, ...recorded } = f.recorded();
-    assert.deepEqual(recorded, result.score);
+    assert.deepEqual(recorded, emitted);
     assert.equal(Object.values(identities).reduce((total, count) => total + count, 0), expected.length);
     if (unverified) assert.equal(f.expect(1, 'check').candidate.totals.reachIns, null);
   });
 }
 for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
   ['source bytes', put(main, 'changed\n')],
-  ['declared path', f => {
-    f.put('src/alias.js', f.read('src/main.js'));
-    f.alter(main, 'src/alias.js', appPage);
-  }],
+  ['declared path', f => f.alter(main, 'src/alias.js', appPage, { 'src/alias.js': f.read(main) })],
   ['source after a blank line', put('src/second.js', 'changed\n'), spacedDeclaration],
   ['missing source named after a blank line', put('src/second.js', null),
     spacedDeclaration, 'invalid or missing described file src/second.js'],
@@ -217,6 +211,8 @@ const publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
 for (const [name, before, after, finding, ownership] of [
+  ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main],
+  ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map],
   ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'app budget 20 -> 21'],
   ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
   ['wildcard broadening', ...mapEdit(appPaths, '["**"]'), 'app adds path **'],
@@ -317,31 +313,33 @@ scenario('growing occurrences fail even if category count is equal', f => {
   assert.doesNotMatch(messages(receipt), /^REGRESSION /m);
   assert.equal(receipt.candidate.findings['docs/link [["project"],"docs/app.md"]'], 2);
 });
-scenario('a clean merge can add a test-proportion finding absent on its branch', f => {
-  f.alter('tests = []', testsField(testFile));
+for (const exempt of [false, true]) scenario(exempt ? 'reviewed files retain their physical ratio at merge' :
+  'a clean merge can add a test-proportion finding absent on its branch', f => {
+  const spec = exempt ? 'src/vendor/*' : testFile;
+  const fields = exempt ? { nonhandwritten: [main, spec] } : {};
+  f.put(mapFile, fixtureMap({ tests: [spec], ...fields }));
+  if (exempt) f.put(spec, '');
   const base = f.baseline({ [main]: 'one\ntwo\nthree\n' });
   const target = f.commit('Reduce production lines', { [main]: 'one\n' });
+  if (exempt) assert.deepEqual(f.expect(0, 'check', '--base', base).deltas.app, { total: 0, production: -2, tests: 0 });
   const mapHash = sha256(f.read(mapFile));
   feature(f, base);
-  f.commit('Add tests', { [testFile]: 'one\ntwo\nthree\n', [mapFile]: f.read(mapFile) + '# Test policy\n' });
+  f.commit('Add tests', { [spec]: 'one\ntwo\nthree\n', [mapFile]: f.read(mapFile) + '# Test policy\n' });
   const [pass, fail, unknown] = [[0, base], [1, target], [1, 'missing-ref']]
     .map(([status, ref]) => f.expect(status, 'check', '--base', ref));
   assert.match(messages(fail), /^NEW structure\/test_proportion /m);
   f.git('merge', '--no-edit', target);
   const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
   f.put('.git/index', 'damaged index\n');
-  for (const [actual, expected] of [
-    [[fail.base.tree, fail.candidate.tree], trees],
-    [[fail.checker, fail.base.map, fail.candidate.map], [sha256(scorerSource), mapHash, sha256(f.read(mapFile))]],
-    [[fail.paths, fail.deltas], [[mapFile, testFile],
-      { app: { total: 3, production: 0, tests: 3 }, project: { total: 1, production: 0, tests: 0 } }]],
-    [[fail.base.findings, fail.candidate.findings, fail.candidate.totals],
-      [{}, { 'structure/test_proportion [["app"],"app"]': 1 }, { ...zero, structure: 1 }]],
-    [[pass.verdict, fail.verdict, unknown.verdict, unknown.base.totals, unknown.paths], ['pass', 'fail', 'unknown', null, null]],
-    [f.expect(1, 'check').verdict, 'unknown'],
-  ]) assert.deepEqual(actual, expected);
-  assert.doesNotMatch(workflow, /pull_request\.head\.sha/);
-  assert.doesNotMatch(source('../.github/workflows/hull.yml'), /pull_request\.head\.sha/);
+  assert.deepEqual([fail.base.tree, fail.candidate.tree], trees);
+  assert.deepEqual([fail.checker, fail.base.map, fail.candidate.map], [sha256(scorerSource), mapHash, sha256(f.read(mapFile))]);
+  assert.deepEqual(fail.paths, [mapFile, spec]);
+  assert.deepEqual(fail.deltas, { app: { total: exempt ? 0 : 3, production: 0, tests: 3 }, project: { total: 1, production: 0, tests: 0 } });
+  assert.deepEqual([fail.base.findings, fail.candidate.findings], [{}, { 'structure/test_proportion [["app"],"app"]': 1 }]);
+  assert.deepEqual(fail.candidate.totals, { ...zero, structure: 1 });
+  assert.deepEqual([pass.verdict, fail.verdict, unknown.verdict, unknown.base.totals, unknown.paths], ['pass', 'fail', 'unknown', null, null]);
+  assert.equal(f.expect(1, 'check').verdict, 'unknown');
+  for (const yaml of [workflow, source('../.github/workflows/hull.yml')]) assert.doesNotMatch(yaml, /pull_request\.head\.sha/);
 });
 scenario('Action: new branch uses the merge base with the default branch', f => {
   f.alter('budget = 100', 'budget = 1000');
@@ -381,6 +379,8 @@ scenario('init using another state directory leaves the checkout alone', (f, t) 
   assert.equal(fs.existsSync(path.join(f.root, '.hull/score.json')), false);
 });
 for (const [name, before, after, diagnostic] of [
+  ['foreign exemption', 'budget = 20', 'budget = 20\nnonhandwritten = ["docs/app.md"]'],
+  ['absent literal exemption', 'budget = 20', 'budget = 20\nnonhandwritten = ["src/*"]'],
   ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/],
   ['unknown keys', 'budget = 20', 'budget = 20\nmystery = []'],
   ['unsupported wildcard', 'src/**', 'src/*.js'],

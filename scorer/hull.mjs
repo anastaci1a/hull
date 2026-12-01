@@ -27,7 +27,7 @@ const relative = file => typeof file === 'string' && !/[\x00-\x1f\\]/.test(file)
   file.split('/').every(piece => piece && piece !== '.' && piece !== '..');
 const pattern = value => relative(value) && value.split('/').every((piece, index, pieces) =>
   !piece.includes('*') || piece === '*' || (piece === '**' && index === pieces.length - 1));
-function parseMap(source, migration) {
+function parseMap(source, files, migration) {
   const uncomment = token => token.startsWith('#') ? '' : token;
   let input = source.replace(/\r\n/g, '\n').replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, uncomment).trim();
   const components = Object.create(null), top = Object.create(null);
@@ -44,7 +44,7 @@ function parseMap(source, migration) {
   assert(Object.keys(top).length === 1 && textList(top.docs, pattern), 'map needs a top-level docs array of path patterns');
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
-  const fields = ['role', 'paths', 'budget', 'page', ...lineTypes, ...lists];
+  const fields = ['role', 'paths', 'budget', 'page', 'nonhandwritten', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
   for (const [name, component] of Object.entries(components)) {
     const { role, paths, budget, page } = component;
@@ -58,7 +58,9 @@ function parseMap(source, migration) {
       assert(textList(component[field], pattern) && (migration || !component[field].some(glob => addsCoverage(paths, glob))),
         'invalid ' + field + ' paths for component ' + name);
     }
-    for (const key of ['deps', 'public', 'uses']) if (component[key]) component[key] = new Set(component[key]);
+    if (component.nonhandwritten !== undefined) assert(textList(component.nonhandwritten, file =>
+      relative(file) && matches(paths, file) && files.get(file)?.bytes), 'invalid nonhandwritten paths for component ' + name);
+    for (const key of ['deps', 'public', 'uses', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
   }
   return { docs: top.docs, components, declaredProduction };
 }
@@ -119,12 +121,8 @@ const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString
 const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
-function lines(bytes) {
-  if (bytes.includes(0) || !bytes.length) return 0;
-  let total = bytes.at(-1) === 10 ? 0 : 1;
-  for (const byte of bytes) if (byte === 10) total++;
-  return total;
-}
+const lines = bytes => bytes.includes(0) ? 0 : bytes.reduce(
+  (total, byte) => total + Number(byte === 10), Number(bytes.length > 0 && bytes.at(-1) !== 10));
 function boundaries(entries, components, report) {
   const claims = new Map(), paths = [];
   const duplicate = report('duplicateOwners'), issue = report('structure'), reach = report('reachIns');
@@ -174,7 +172,7 @@ function structure(files, components, entries, ownersOf, add) {
       const { production, tests } = components[name], counts = totals.get(name);
       const isProduction = matches(production, file), isTest = matches(tests, file);
       if (isProduction && isTest) throw new Error('overlapping production and test paths for ' + name + ': ' + file);
-      counts.total += length;
+      if (!components[name].nonhandwritten?.has(file)) counts.total += length;
       if (isProduction || isTest) counts[isProduction ? 'production' : 'tests'] += length;
     }
   }
@@ -331,6 +329,8 @@ function checkLoosening(before, after, notes, record, fail) {
       checkCoverage(previous.tests, component.tests, name + ' drops test path ');
     } else if (notes.has(name)) record('Hull-New: ' + name + ' ' + notes.get(name));
     else fail('new component ' + name + ' needs Hull-New');
+    for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file))
+      fail(name + ' adds nonhandwritten path ' + file);
     checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
   }
 }
@@ -358,15 +358,12 @@ function readBlobs(root, files, blobs) {
   return files;
 }
 function moves(before, after) {
-  const byContent = files => Map.groupBy(files, ([, entry]) => contentId(entry));
-  const old = byContent(before), moved = new Map();
-  for (const [hash, candidates] of byContent(after)) {
-    const prior = old.get(hash);
-    if (prior?.length !== 1 || candidates.length !== 1) continue;
-    const [[previous]] = prior, [[file]] = candidates;
-    if (!after.has(previous) && !before.has(file)) moved.set(file, previous);
+  function* uniqueChanges(files, other) {
+    for (const [id, paths] of Map.groupBy(files.keys(), file => contentId(files.get(file))))
+      if (paths.length === 1 && !other.has(paths[0])) yield [id, paths[0]];
   }
-  return moved;
+  const old = new Map(uniqueChanges(before, after));
+  return new Map(uniqueChanges(after, before).filter(([id]) => old.has(id)).map(([id, file]) => [file, old.get(id)]));
 }
 function measure(files, map, facts, moved = new Map(), record) {
   const entries = Object.keys(map.components).sort().map(name => [name, map.components[name]]);
@@ -445,10 +442,10 @@ function main(verb, tail, receipt) {
   }
   // Init records score findings. A malformed map fails validation before the baseline write.
   if (alternate) regularFile(stateMap, fs.lstatSync(stateMap).isFile());
-  const map = parseMap(alternate ? fs.readFileSync(stateMap, 'utf8') : text(files, mapFile));
+  const map = parseMap(alternate ? fs.readFileSync(stateMap, 'utf8') : text(files, mapFile), files);
   if (verb === 'stamp') return stampPages(repo, files, map, pages);
   if (before && !before.has(mapFile) && before.has(scoreFile)) throw new Error('accepted tree lacks ' + mapFile);
-  const priorMap = before?.has(mapFile) && parseMap(text(before, mapFile), map.components);
+  const priorMap = before?.has(mapFile) && parseMap(text(before, mapFile), before, map.components);
   const previous = priorMap && measure(before, priorMap, receipt.base);
   const current = measure(files, map, candidate, previous ? moves(before, files) : undefined, record);
   if (!receipt) {

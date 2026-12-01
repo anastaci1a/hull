@@ -13,7 +13,9 @@ node .hull/hull.mjs init
 A malformed map fails validation before the score is written. Review initial findings. Install template/hull.yml as the approved workflow or job, rerun init, and commit the map, score, scorer, and workflow together.
 
 ## Change a project
-Give each Git file, kebab-case role, full command and qualified config key one owner. Keep one canonical page per owner. Orphans lack both claim and path owner. Use literal segments, *, or terminal **. Declare maintained Markdown in docs and test support in tests. Production excludes docs, config, generated and vendor text. Budgets count owned handwritten lines.
+Give each Git file, kebab-case role, full command and qualified config key one owner. Keep one canonical page per owner. Orphans lack both claim and path owner. Use literal segments, *, or terminal **. Declare maintained Markdown in docs and test support in tests. Production excludes docs, config, generated and vendor text. Budgets charge owned lines by default.
+
+In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.
 
 List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review coverage, including dynamic uses. Omit incomplete lists to mark coverage unverified. For freshness, use a root-relative hull_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update hull_hash.
 
