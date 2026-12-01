@@ -78,8 +78,7 @@ const scenario = (name, run) => test(name, t => {
   }
   const baseline = changes => commit('Install baseline', changes, true);
   function review(base, status, changes, message = 'Install baseline') {
-    if (message === 'Install baseline') baseline(changes);
-    else commit(message, changes);
+    commit(message, changes, message === 'Install baseline');
     return check(status, base);
   }
   git('init', '-q', '--initial-branch=main', '--template=');
@@ -218,7 +217,8 @@ const privateUse = { uses: ['name:project.write'] };
 const publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
-const flatCharges = receipt => assert.ok(Object.values(receipt.deltas).every(delta => delta.total === 0));
+const flatCharges = (receipt, owners) => assert.deepEqual(
+  Object.entries(receipt.deltas).map(([owner, { total }]) => [owner, total]), owners.toSorted().map(owner => [owner, 0]));
 const storeApi = 'store/api.mjs', movedCaller = 'archive/main.js';
 const read = 'store.read', peek = 'store.peek', get = 'store.get';
 const uses = (...names) => ({ uses: names.map(name => 'name:' + name) });
@@ -288,8 +288,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   const checkMap = (...args) => {
     const receipt = f.expect(finding ? 1 : 0, 'check', ...args);
     if (args.length) assert.equal(receipt.verdict, finding ? 'fail' : 'pass');
-    if (finding) for (const expected of [finding].flat())
-      assert.ok(receipt.diagnostics.includes('LOOSENED ' + expected), messages(receipt));
+    if (finding) assert.ok([finding].flat().every(item => receipt.diagnostics.includes('LOOSENED ' + item)), messages(receipt));
     else assert.doesNotMatch(messages(receipt), /^LOOSENED /m);
     return receipt;
   };
@@ -307,8 +306,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
     assert.equal(f.check(0, base).verdict, 'pass');
   }
   if (!ownership && !sourceChange) return;
-  const changes = sourceChange ?? { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' };
-  if (ownership || before !== after) f.commit('Edit map and fixture', changes);
+  if (ownership || before !== after) f.commit('Edit map and fixture', sourceChange ?? { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' });
   const receipt = checkMap('--base', base);
   if (ownership) return f.review(base, Number(name === 'removes an empty component'),
     { [main]: 'const consolidated = true;\n' }, 'Change implementation');
@@ -316,13 +314,13 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   assert.deepEqual([prior.totals.reachIns, candidate.totals.reachIns], [0, 0]);
   if (name === 'transfer public name from store to app') {
     assert.deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
-    flatCharges(receipt);
+    flatCharges(receipt, ['app', 'archive', 'store']);
   }
 });
 
 const numbered = (prefix, count) => Array.from({ length: count }, (_, index) => prefix + index);
 const publicNames = numbered('project.api', 7489), privateKeys = numbered('private.key', 41);
-const extras = { editing: ['browse.style', 'library.filters', 'library.query'], diagnostics: ['provider.diagnostics'] };
+const extras = { editing: ['edit.mode', 'edit.limit', 'edit.format'], diagnostics: ['diagnostics.level'] };
 const extraKeys = Object.values(extras).flat();
 const configUses = keys => keys.map(key => 'config:' + key);
 const ownDocs = numbered('documentation.helper', 8);
@@ -333,19 +331,24 @@ const inventory = (docs, extra) => fixtureMap({ uses: uses(...publicNames).uses.
   ...Object.entries(extras).map(([name, keys]) => [name, { uses: configUses(extra ? keys : []) }]),
   ...numbered('owner', 22).map(name => [name, {}]),
 ].map(([name, fields]) => component(name, { paths: [name + '/**'], page: projectPage, deps: ['project'], ...fields })).join('');
-for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict] of [
-  ['seed and adoption', false, false, false, [41, 41], 'pass'],
-  ['four additional private uses', false, true, false, [41, 45], 'fail'],
-  ['documentation omitted on both sides', true, true, true, [null, null], 'unknown'],
-  ['restored documentation with four uses on both sides', true, true, false, [45, 45], 'pass'],
+function inventorySize(map) {
+  const lists = map.split('\n[components.').slice(1).map(section => [...new Set(JSON.parse(/^uses = (.+)$/m.exec(section)?.[1] ?? '[]'))]);
+  const docs = lists[2], crossOwnerDocs = docs.filter(token => token.startsWith('name:project.api')).length;
+  return [lists.flat().length - docs.length + crossOwnerDocs, docs.length, crossOwnerDocs];
+}
+for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] of [
+  ['seed and adoption', false, false, false, [41, 41], 'pass', [[7549, 26, 19], [7549, 27, 19]]],
+  ['four additional private uses', false, true, false, [41, 45], 'fail', [[7549, 26, 19], [7553, 27, 19]]],
+  ['documentation omitted on both sides', true, true, true, [null, null], 'unknown', [[7534, 0, 0], [7534, 0, 0]]],
+  ['restored documentation with four uses on both sides', true, true, false, [45, 45], 'pass', [[7553, 26, 19], [7553, 27, 19]]],
 ]) scenario('inventory: ' + name, f => {
-  const base = f.baseline({ [mapFile]: inventory(omitDocs ? 0 : 7, baseExtra) + '# Seeded\n' });
-  const receipt = f.review(base, Number(verdict !== 'pass'),
-    { [mapFile]: inventory(omitDocs ? 0 : 8, candidateExtra) + '# Adopted\n' }, 'Adopt inventory');
-  assert.equal(receipt.verdict, verdict);
-  assert.deepEqual([receipt.base, receipt.candidate].map(snapshot => snapshot.totals.reachIns), counts);
-  assert.deepEqual([receipt.base.useCoverage, receipt.candidate.useCoverage], [coverage(27), coverage(27)]);
-  flatCharges(receipt);
+  const [seed, adoption] = [baseExtra, candidateExtra].map((extra, index) => inventory(omitDocs ? 0 : 7 + index, extra));
+  assert.deepEqual([seed, adoption].map(inventorySize), sizes);
+  const receipt = f.review(f.baseline({ [mapFile]: seed + '# Seeded\n' }), Number(verdict !== 'pass'),
+    { [mapFile]: adoption + '# Adopted\n' }, 'Adopt inventory');
+  assert.deepEqual([receipt.verdict, ...[receipt.base, receipt.candidate].map(s => [s.totals.reachIns, s.useCoverage])],
+    [verdict, ...counts.map(count => [count, coverage(27)])]);
+  flatCharges(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
   if (verdict === 'fail') for (const key of extraKeys) assert.match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
 });
 

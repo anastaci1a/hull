@@ -12,5 +12,5 @@ config = [".hull/map.toml#components", ".hull/map.toml#components.*.role",
 deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []
-budget = 1079 # review-required verified-use ratchet controls from the localica stress test (decision hull-uses-model-1840)
+budget = 1079 # Proposed budget for declared-use binding and inventory regression tests.
 page = "skill/SKILL.md"
