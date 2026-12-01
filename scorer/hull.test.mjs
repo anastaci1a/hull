@@ -208,7 +208,6 @@ for (const [name, input, target = appPage] of [
   f.expect(1, 'stamp', target);
   assert.equal(f.read(appPage), before);
 });
-
 const appPaths = '["src/**"]';
 const future = component('future', { paths: ['future/**'], page: appPage });
 const mapEdit = (before, after) => [map, map.replace(before, after)];
@@ -317,7 +316,6 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
     flatCharges(receipt, ['app', 'archive', 'store']);
   }
 });
-
 const numbered = (prefix, count) => Array.from({ length: count }, (_, index) => prefix + index);
 const publicNames = numbered('project.api', 7489), privateKeys = numbered('private.key', 41);
 const extras = { editing: ['edit.mode', 'edit.limit', 'edit.format'], diagnostics: ['diagnostics.level'] };
@@ -332,9 +330,13 @@ const inventory = (docs, extra) => fixtureMap({ uses: uses(...publicNames).uses.
   ...numbered('owner', 22).map(name => [name, {}]),
 ].map(([name, fields]) => component(name, { paths: [name + '/**'], page: projectPage, deps: ['project'], ...fields })).join('');
 function inventorySize(map) {
-  const lists = map.split('\n[components.').slice(1).map(section => [...new Set(JSON.parse(/^uses = (.+)$/m.exec(section)?.[1] ?? '[]'))]);
-  const docs = lists[2], crossOwnerDocs = docs.filter(token => token.startsWith('name:project.api')).length;
-  return [lists.flat().length - docs.length + crossOwnerDocs, docs.length, crossOwnerDocs];
+  const components = map.split('\n[components.').slice(1).map(section => [section.split(']')[0], Object.fromEntries(
+    Array.from(section.matchAll(/^(names|config|commands|uses) = (.+)$/gm), ([, key, value]) => [key, [...new Set(JSON.parse(value))]]))]);
+  const claims = Object.groupBy(components.flatMap(([owner, { names, config, commands }]) =>
+    [...uses(...names).uses, ...configUses(config), ...commands.map(cmd => 'command:' + cmd)].map(token => ({ token, owner }))), claim => claim.token);
+  const pairs = components.flatMap(([caller, { uses = [] }]) => uses.map(token => ({ caller, token })));
+  const external = pairs.filter(({ caller, token }) => claims[token]?.length === 1 && claims[token][0].owner !== caller);
+  return [external.length, ...[pairs, external].map(uses => uses.filter(({ caller }) => caller === 'documentation').length)];
 }
 for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] of [
   ['seed and adoption', false, false, false, [41, 41], 'pass', [[7549, 26, 19], [7549, 27, 19]]],
@@ -351,7 +353,6 @@ for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] o
   flatCharges(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
   if (verdict === 'fail') for (const key of extraKeys) assert.match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
 });
-
 for (const [name, before, after, category, counts, note] of [
   ['structure rises when docs fall', { [appPage]: '# App\n\n### Features\n' }, { [appPage]: appBody, stray: 'x\n' }, 'structure', '0 -> 1'],
   ['docs rises when structure falls', { stray: 'x\n' }, { stray: null, [projectPage]: projectTitle + '[Missing](missing.md)\n' }, 'docs', '0 -> 1'],
@@ -443,7 +444,6 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   feature(f, base);
   f.alter('budget = 20', 'budget = 21');
   f.baseline({ 'feature-only': 'x\n' });
-
   const runner = path.join(f.root, '.git', 'runner'), modules = path.join(runner, 'hull', 'node_modules');
   fs.mkdirSync(modules, { recursive: true });
   const marked = path.dirname(createRequire(import.meta.url).resolve('marked/package.json'));
