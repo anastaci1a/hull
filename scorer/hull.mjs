@@ -118,8 +118,7 @@ function inventory(root, tree, strictPaths = false) {
   }
   if (tree) return readBlobs(root, files, blobs);
   for (const file of list('ls-files', '-z', '--others', '--exclude-standard')) names.add(file);
-  for (const file of [...names].sort()) {
-    if (files.has(file)) continue;
+  for (const file of [...names.difference(files)].sort()) {
     const absolute = path.join(root, file);
     const stat = fs.lstatSync(absolute, { throwIfNoEntry: false });
     if (stat?.isSymbolicLink()) files.set(file, blob('120000', fs.readlinkSync(absolute, { encoding: 'buffer' })));
