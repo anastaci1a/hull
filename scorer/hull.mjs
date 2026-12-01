@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, randomUUID, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const { Marked } = createRequire(import.meta.url)('marked');
@@ -44,13 +44,14 @@ function parseMap(source, files, migration) {
   assert(Object.keys(top).length === 1 && textList(top.docs, pattern), 'map needs a top-level docs array of path patterns');
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
-  const fields = ['role', 'paths', 'budget', 'page', 'nonhandwritten', ...lineTypes, ...lists];
+  const fields = ['role', 'paths', 'budget', 'productionbudget', 'page', 'nonhandwritten', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
   for (const [name, component] of Object.entries(components)) {
-    const { role, paths, budget, page } = component;
+    const { role, paths, budget, productionbudget, page } = component;
     assert(Object.keys(component).every(key => fields.includes(key)) &&
       textList([role]) && (migration || /^[a-z][a-z0-9-]*$/.test(role)) &&
-      textList(paths, pattern) && paths.length && count(budget) &&
+      textList(paths, pattern) && paths.length && count(budget ?? productionbudget) &&
+      (budget === undefined || productionbudget === undefined) &&
       lists.every(key => !Object.hasOwn(component, key) || textList(component[key])) &&
       (page === undefined || (relative(page) && page.endsWith('.md'))), 'invalid map fields for component ' + name);
     for (const field of lineTypes) {
@@ -74,13 +75,13 @@ function pathsAgree(left, right, relation = 'contains') {
   }
   return a.length === b.length;
 }
+const matches = (patterns, value, relation = 'literal') => patterns.some(glob => pathsAgree(glob, value, relation));
 function addsCoverage(previous, glob) {
-  while (!previous.some(old => pathsAgree(old, glob))) {
-    if (!glob.endsWith('**')) return true;
-    // Split ** into one segment and a deeper tail. Fixed names cannot cover every * value.
-    const oneLevel = glob.slice(0, -1);
-    if (!previous.some(old => pathsAgree(old, oneLevel))) return true;
-    glob = oneLevel + '/**';
+  while (!matches(previous, glob, 'contains')) {
+    // A recursive tail covers one segment and all deeper tails.
+    const level = glob.slice(0, -1);
+    if (!glob.endsWith('**') || !matches(previous, level, 'contains')) return true;
+    glob = level + '/**';
   }
   return false;
 }
@@ -159,7 +160,6 @@ function boundaries(entries, components, report) {
     }
   }
 }
-const matches = (patterns, file) => patterns.some(glob => pathsAgree(glob, file, 'literal'));
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
   for (const [file, { bytes }] of files) {
@@ -176,9 +176,10 @@ function structure(files, components, entries, ownersOf, add) {
       if (isProduction || isTest) counts[isProduction ? 'production' : 'tests'] += length;
     }
   }
-  for (const [name, { budget }] of entries) {
+  for (const [name, { budget, productionbudget }] of entries) {
     const { total, production, tests } = totals.get(name);
-    if (total > budget) add('budget_overrun', name, total + ' lines > ' + budget, [name]);
+    const used = budget === undefined ? production : total, limit = budget ?? productionbudget;
+    if (used > limit) add('budget_overrun', name, used + ' lines > ' + limit, [name]);
     if (tests > production) add('test_proportion', name, tests + ' test lines > ' + production + ' production lines', [name]);
   }
   return totals;
@@ -194,18 +195,16 @@ function prose(body, tokens, report) {
     const length = words(text);
     if (length >= size) report(label + ' has ' + length + ' words: ' + text.slice(0, 70));
   }
-  function visit(tokens) {
-    for (const token of tokens) {
-      const { type, text } = token;
-      if (type === 'paragraph') limit(text, 60, 'paragraph');
-      if (type === 'list') for (const item of token.items) limit(item.text, 30, 'bullet');
-      if (type === 'table') for (const cell of token.rows.flat()) limit(cell.text, 60, 'table cell');
-      if (type === 'blockquote') visit(token.tokens);
-      if (type === 'code' && /[=∇∈]/.test(text) && (!token.lang || token.lang === 'text'))
-        report('mathematical code block needs display LaTeX');
-    }
+  function visit(token) {
+    const { type, text } = token;
+    if (type === 'paragraph') limit(text, 60, 'paragraph');
+    if (type === 'list') for (const item of token.items) limit(item.text, 30, 'bullet');
+    if (type === 'table') for (const cell of token.rows.flat()) limit(cell.text, 60, 'table cell');
+    if (type === 'blockquote') token.tokens.forEach(visit);
+    if (type === 'code' && /[=∇∈]/.test(text) && (!token.lang || token.lang === 'text'))
+      report('mathematical code block needs display LaTeX');
   }
-  visit(content === body ? tokens : markdown.lexer(content));
+  (content === body ? tokens : markdown.lexer(content)).forEach(visit);
   if (/\x60[^\x60\n]*(?:\s=\s|∈|∇)[^\x60\n]*\x60/.test(content)) report('inline formula needs display LaTeX');
 }
 function references(source, tokens) {
@@ -279,27 +278,25 @@ function freshness(files, file, meta) {
 }
 function maintained(files, map) {
   const claims = new Set(Object.values(map.components).map(component => component.page));
-  const pages = new Set(files.entries().filter(([file, { bytes }]) =>
-    bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file))).map(([file]) => file));
-  return { pages, claims };
+  return new Map(files.entries().filter(([file, { bytes }]) => bytes && file.endsWith('.md'))
+    .map(([file]) => [file, claims.has(file)]).filter(([file, claimed]) => claimed || matches(map.docs, file)));
 }
 function documentation(files, map, entries, ownersOf, add) {
-  const { pages, claims } = maintained(files, map);
+  const pages = maintained(files, map);
   for (const [name, { page }] of entries) if (!pages.has(page)) add('missing_page', name, page, [name]);
   const cache = new Map(), dirs = new Set(['.']);
   for (const file of files.keys()) for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir))
     dirs.add(dir);
   function readPage(file) {
-    const cached = cache.get(file);
-    if (cached) return cached;
+    if (cache.has(file)) return cache.get(file);
     const { meta, body } = splitPage(files.get(file)?.bytes?.toString('utf8') ?? '');
     const tokens = markdown.lexer(body), headings = tokens.filter(token => token.type === 'heading');
     const groups = Map.groupBy(headings, token => slug(token.text));
     const anchors = new Set([...groups].flatMap(([id, group]) => group.map((_, i) => i ? id + '-' + i : id)));
     return cache.set(file, { meta, body, tokens, headings, anchors }).get(file);
   }
-  for (const file of pages) {
-    if (!claims.has(file) && !ownersOf(file).length) add('orphan_page', file);
+  for (const [file, claimed] of pages) {
+    if (!claimed && !ownersOf(file).length) add('orphan_page', file);
     const { meta, body, tokens, headings } = readPage(file);
     prose(body, tokens, detail => add('prose', file, detail));
     if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
@@ -313,33 +310,22 @@ function documentation(files, map, entries, ownersOf, add) {
     } catch (error) { add('stale_page', file, error.message); }
   }
 }
-function checkLoosening(before, after, notes, record, fail) {
+function checkLoosening(before, after, fail) {
   const prior = Object.values(before.components), priorPaths = prior.flatMap(component => component.paths);
-  const budget = components => components.reduce((total, component) => total + component.budget, 0);
   function checkCoverage(globs, baseline, message) {
     for (const glob of globs) if (addsCoverage(baseline, glob)) fail(message + glob);
   }
-  if (budget(Object.values(after.components)) > budget(prior)) fail('total budget grows');
   checkCoverage(before.docs, after.docs, 'drops docs pattern ');
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
     if (previous) {
-      if (component.budget > previous.budget) fail(name + ' budget ' + previous.budget + ' -> ' + component.budget);
+      if (component.productionbudget !== undefined) checkCoverage(previous.production, component.production, name + ' drops production path ');
       checkCoverage(component.production, previous.production, name + ' adds production path ');
       checkCoverage(previous.tests, component.tests, name + ' drops test path ');
-    } else if (notes.has(name)) record('Hull-New: ' + name + ' ' + notes.get(name));
-    else fail('new component ' + name + ' needs Hull-New');
+    }
     for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file))
       fail(name + ' adds nonhandwritten path ' + file);
     checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
-  }
-}
-function commit(root, ref) {
-  try {
-    return git(root, ['rev-parse', '--verify', '--quiet', '--end-of-options', (ref ?? 'HEAD') + '^{commit}']).trim();
-  } catch (error) {
-    if (!ref && error.status === 1) return null;
-    throw error;
   }
 }
 // Read raw blobs so checkout filters and export attributes cannot change the measurement.
@@ -399,7 +385,7 @@ function atomicWrite(file, content) {
   }
 }
 function stampPages(root, files, map, requested) {
-  const { pages } = maintained(files, map);
+  const pages = maintained(files, map);
   requested.map(file => {
     if (!pages.has(file)) throw new Error('expected a maintained Markdown page: ' + file);
     const { open, meta, close, body } = splitPage(text(files, file));
@@ -426,7 +412,8 @@ function main(verb, tail, receipt) {
     'usage: hull.mjs check [--base REF] | init [--state DIR] | stamp PAGE... (each accepts --root DIR)');
   const repo = fs.realpathSync(git(path.resolve(options.get('--root') ?? '.'), ['rev-parse', '--show-toplevel']).trim());
   if (receipt) receipt.checker = digestOf({ bytes: fs.readFileSync(new URL(import.meta.url)) });
-  const head = receipt && commit(repo), target = ref ? commit(repo, ref) : head;
+  const head = receipt && (git(repo, ['rev-parse', '--revs-only', 'HEAD^{commit}']).trim() || null);
+  const target = ref ? git(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', ref + '^{commit}']).trim() : head;
   const base = target ? (receipt.base.tree = git(repo, ['rev-parse', target + '^{tree}']).trim()) : null;
   const tree = ref && (receipt.candidate.tree = git(repo, ['merge-tree', '--write-tree', target, head]).trim());
   const state = path.resolve(alternate ?? path.join(repo, '.hull')), stateMap = path.join(state, 'map.toml');
@@ -461,12 +448,27 @@ function main(verb, tail, receipt) {
     return [name, Object.fromEntries(['total', 'production', 'tests'].map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]))];
   }));
   const fail = message => { record(message); process.exitCode = 1; };
-  const notes = new Map(git(repo, ['log', '--format=%B', target + '..' + head, '--', mapFile])
-    .matchAll(/^Hull-New: ([a-z][a-z0-9_-]*) (\S.*)$/gm).map(([, name, reason]) => [name, reason]));
+  const policy = component => component?.budget ?? (component ? 'production:' + component.productionbudget : null);
+  const changes = Object.keys(receipt.deltas).map(name => [name, policy(priorMap.components[name]), policy(map.components[name])])
+    .filter(([, old, next]) => old !== next);
+  if (changes.length) {
+    const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
+    const tag = 'hull-budget/' + target + '/' + head;
+    const note = git(repo, ['tag', '-l', tag, '--format=%(objecttype) %(*objectname) %(contents:subject)']).trim();
+    const [, tagged, signature, body] = /^tag (\S+) (\S+) (.+)$/.exec(note) ?? [];
+    const prefix = JSON.stringify(edge) + ' ', key = process.env.HULL_REVIEW_KEY;
+    if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
+      verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
+    else fail('LOOSENED budget requires signed review');
+  }
+  for (const [name, { production, tests }] of current) {
+    const cap = map.components[name].productionbudget;
+    if (cap !== undefined && (production > cap || tests > production)) fail('LOOSENED production budget contract ' + name);
+  }
   const mapOnly = receipt.base.map !== candidate.map &&
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && changed(file, contentId));
-  checkLoosening(priorMap, map, notes, record, message => fail('LOOSENED ' + message));
+  checkLoosening(priorMap, map, message => fail('LOOSENED ' + message));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
     const limit = receipt.base.findings[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);

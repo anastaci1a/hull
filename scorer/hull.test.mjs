@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
@@ -9,6 +9,7 @@ import test from 'node:test';
 
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8');
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
+const { privateKey, publicKey } = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const messages = receipt => receipt.diagnostics.join('\n');
 const matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
 function expectResult(result, status, check = false) {
@@ -61,7 +62,7 @@ const scenario = (name, run) => test(name, t => {
   const recorded = () => JSON.parse(read(scoreFile));
   const edit = (files = {}) => Object.entries(files).forEach(([file, content]) => put(file, content));
   const expect = (status, verb, ...args) => expectResult(
-    spawnSync(process.execPath, [scorer, verb, ...args], { cwd: root, encoding: 'utf8' }), status, verb === 'check');
+    spawnSync(process.execPath, [scorer, verb, ...args], { cwd: root, encoding: 'utf8', env: { ...process.env, HULL_REVIEW_KEY: publicKey } }), status, verb === 'check');
   function commit(message, changes, initialize = false) {
     edit(changes);
     if (initialize) expect(0, 'init');
@@ -213,10 +214,10 @@ const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' 
 for (const [name, before, after, finding, ownership] of [
   ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main],
   ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map],
-  ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'app budget 20 -> 21'],
+  ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'budget requires signed review'],
   ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
   ['wildcard broadening', ...mapEdit(appPaths, '["**"]'), 'app adds path **'],
-  ['new component', map, map + future, 'new component future needs Hull-New'],
+  ['new component', map, map + future, 'budget requires signed review'],
   ['removed docs inventory', ...mapEdit('"docs/**",', ''), 'drops docs pattern docs/**'],
   ['adds a public name', fixtureMap(privateUse),
     fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }), ...reduction('reachIns')],
@@ -227,7 +228,7 @@ for (const [name, before, after, finding, ownership] of [
   ['equivalent recursive path replaces three depth ranges', ...recursive('["src/*", "src/*/*", "src/*/*/**"]')],
   ['recursive path adds a missing intermediate depth', ...recursive('["src/*", "src/*/*/**"]'), 'app adds path src/**'],
   ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'],
-  ['lower budget', ...mapEdit('budget = 20', 'budget = 1')],
+  ['lower budget', ...mapEdit('budget = 20', 'budget = 1'), 'budget requires signed review'],
   ['erases uses', fixtureMap(privateUse), map, ...reduction('reachIns')],
   ...Object.keys(claims).map(field => ['erases ' + field, fixtureMap({}, { [field]: claims[field] }),
     fixtureMap({ [field]: [] }, { [field]: claims[field] }), ...reduction('duplicateOwners')]),
@@ -247,11 +248,23 @@ for (const [name, before, after, finding, ownership] of [
     assert.ok(finding ? diagnostics.includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(diagnostics.join('\n')));
   };
   checkMap();
+  if (name === 'raised budget') {
+    const head = f.commit('Raise owner limit');
+    const { budget } = f.expect(1, 'check', '--base', base);
+    assert.deepEqual(budget, { parent: base, candidate: head, tree: f.git('rev-parse', 'HEAD^{tree}'), checker: sha256(scorerSource), changes: [['app', 20, 21]] });
+    const body = JSON.stringify(budget) + ' Approved fixture increase';
+    const signature = sign(null, Buffer.from(body), privateKey).toString('base64');
+    const tag = 'hull-budget/' + base + '/' + head;
+    f.git('tag', '-a', tag, head, '-m', 'AAAA ' + body);
+    f.expect(1, 'check', '--base', base);
+    f.git('tag', '-fa', tag, head, '-m', signature + ' ' + body);
+    assert.equal(f.expect(0, 'check', '--base', base).verdict, 'pass');
+  }
   if (!ownership) return;
   f.commit('Edit map and documentation', { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' });
   checkMap('--base', base);
   f.commit('Change implementation', { [main]: 'const consolidated = true;\n' });
-  f.expect(0, 'check', '--base', base);
+  f.expect(name === 'removes an empty component' ? 1 : 0, 'check', '--base', base);
 });
 
 for (const [name, before, after, category, counts, note] of [
@@ -271,7 +284,7 @@ for (const [name, before, after, category, counts, note] of [
   const { base: prior, candidate, diagnostics } = f.expect(counts ? 1 : 0, 'check', '--base', base);
   assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
   if (!counts) assert.deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
-  if (note) assert.ok(diagnostics.includes(note));
+  if (note) assert.ok(diagnostics.includes('LOOSENED budget requires signed review'));
 });
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   const base = f.baseline({ stray: 'bad\n' });
@@ -358,7 +371,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   for (const eventBase of ['0'.repeat(40), base]) {
     const env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_BASE: eventBase, HULL_DEFAULT_BRANCH: 'default/lane' };
     const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env });
-    matchAll(messages(expectResult(result, 1, true)), /^LOOSENED app budget 20 -> 21$/m, /^REGRESSION structure 1 -> 2$/m);
+    matchAll(messages(expectResult(result, 1, true)), /^LOOSENED budget requires signed review$/m, /^REGRESSION structure 1 -> 2$/m);
   }
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
@@ -386,6 +399,7 @@ for (const [name, before, after, diagnostic] of [
   ['unsupported wildcard', 'src/**', 'src/*.js'],
   ['noncanonical path', 'src/**', 'src/../**'],
   ['noninteger budget', 'budget = 20', 'budget = "20"'],
+  ['ambiguous budget unit', 'budget = 20', 'budget = 20\nproductionbudget = 20'],
   ['duplicate field', 'budget = 20', 'budget = 20\nbudget = 20'],
 ]) scenario('invalid map: ' + name, f => {
   f.alter(before, after);

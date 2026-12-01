@@ -10,7 +10,7 @@ Use Node 22 or later. From the Hull checkout (/mnt/disk1/live/projects/harbor/hu
 npm install --prefix .hull --no-save --package-lock=false --ignore-scripts marked@15.0.12
 node .hull/hull.mjs init
 ```
-A malformed map fails validation before the score is written. Review initial findings. Install template/hull.yml as the approved workflow or job, rerun init, and commit the map, score, scorer, and workflow together.
+A malformed map fails validation before the score is written. Review initial findings. Copy the template/hull.yml contents (cp -L) into the approved workflow or job, rerun init, and commit the map, score, scorer, and workflow together.
 
 ## Change a project
 Give each Git file, kebab-case role, full command and qualified config key one owner. Keep one canonical page per owner. Orphans lack both claim and path owner. Use literal segments, *, or terminal **. Declare maintained Markdown in docs and test support in tests. Production excludes docs, config, generated and vendor text. Budgets charge owned lines by default.
@@ -21,4 +21,6 @@ List qualified symbols in names. Prefix public and uses with command:, config:, 
 
 Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
 
-Counts may only fall or stay level. Map edits that lower duplicate owners, reach-ins, or component count require changing production files under the accepted map or baseline approval. Review `Hull-New: component reason` for new owners. Growth or other map loosening requires baseline approval. Test lines cannot exceed production per owner. Run init to record the score.
+Counts only fall or hold. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Tests cannot exceed production per owner. Run init to record the score.
+
+Every budget edit needs review. Use productionbudget for a strict physical production ceiling. The trusted gate pins the project reviewer’s Ed25519 public PEM in HULL_REVIEW_KEY. Sign the emitted budget object as compact JSON, a space and the reason. Annotate tag hull-budget/PARENT/CANDIDATE on CANDIDATE with BASE64_SIGNATURE JSON REASON. Other loosening remains blocked.
