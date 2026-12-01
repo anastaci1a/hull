@@ -27,13 +27,12 @@ const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/p
 const scoreFile = '.hull/score.json', main = 'src/main.js';
 const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
 const testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
-const list = values => '[' + values.map(value => JSON.stringify(value)).join(', ') + ']';
+const field = (key, value) => key + ' = ' + (Array.isArray(value)
+  ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value));
 function component(name, fields) {
   const defaults = { role: name, production: [], tests: [], commands: [], config: [],
     names: [], deps: [], public: [], uses: [], budget: 20 };
-  const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) =>
-    key + ' = ' + (Array.isArray(value) ? list(value) : JSON.stringify(value)));
-  return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
+  return '\n[components.' + name + ']\n' + Object.entries({ ...defaults, ...fields }).map(([key, value]) => field(key, value)).join('\n') + '\n';
 }
 const fixtureMap = (app = {}, project = {}) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component('app', {
   paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage, ...app,
@@ -83,12 +82,12 @@ const scenario = (name, run) => test(name, t => {
 });
 const put = (file, content) => f => f.put(file, content);
 const alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
-const testsField = file => 'tests = ' + list([file]);
+const testsField = field('tests', [testFile]);
 const tracked = (before, after) => f => {
   f.commit('Track fixtures', before);
   f.edit(after);
 };
-const use = (...names) => 'uses = ' + list(names.map(name => 'name:project.' + name));
+const use = (...names) => field('uses', names.map(name => 'name:project.' + name));
 const projectLink = body => put(projectPage, projectTitle + body);
 const feature = (f, base) => f.git('checkout', '-qb', 'feature', base);
 const structureRows = [
@@ -102,10 +101,10 @@ const structureRows = [
   ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'),
     'duplicateOwners/overlapping_paths'],
   ['budget counts final unterminated and blank lines', alter('budget = 20', 'budget = 2', { [main]: 'first\n\nlast' }), 'budget_overrun'],
-  ['test lines exceed production', alter('tests = []', testsField(testFile), { [testFile]: 'one\ntwo\n' }), 'test_proportion'],
-  ['test and production line equality', alter('tests = []', testsField(testFile), { [testFile]: 'one\n' }), null],
+  ['test lines exceed production', alter('tests = []', testsField, { [testFile]: 'one\ntwo\n' }), 'test_proportion'],
+  ['test and production line equality', alter('tests = []', testsField, { [testFile]: 'one\n' }), null],
   ['zero production gives no test allowance',
-    alter(production + '\ntests = []', 'production = []\n' + testsField(testFile), { [testFile]: 'one\n' }), 'test_proportion'],
+    alter(production + '\ntests = []', 'production = []\n' + testsField, { [testFile]: 'one\n' }), 'test_proportion'],
   ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null],
   ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null],
   ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x' }), 'unmapped_file'],
@@ -205,8 +204,8 @@ for (const [name, input, target = appPage] of [
 
 const appPaths = '["src/**"]';
 const future = component('future', { paths: ['future/**'], page: appPage });
-const mapEdit = (before, after, initial = map) => [initial, initial.replace(before, after)];
-const recursive = before => mapEdit(before, appPaths, map.replace(appPaths, before));
+const mapEdit = (before, after) => [map, map.replace(before, after)];
+const recursive = before => mapEdit(appPaths, before).reverse();
 const privateUse = { uses: ['name:project.write'] };
 const publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
@@ -244,8 +243,8 @@ for (const [name, before, after, finding, ownership] of [
   const base = f.baseline({ [mapFile]: before });
   f.put(mapFile, after);
   const checkMap = (...args) => {
-    const { diagnostics } = f.expect(finding ? 1 : 0, 'check', ...args);
-    assert.ok(finding ? diagnostics.includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(diagnostics.join('\n')));
+    const receipt = f.expect(finding ? 1 : 0, 'check', ...args);
+    assert.ok(finding ? receipt.diagnostics.includes('LOOSENED ' + finding) : !/^LOOSENED /m.test(messages(receipt)));
   };
   checkMap();
   if (name === 'raised budget') {
