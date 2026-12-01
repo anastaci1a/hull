@@ -124,9 +124,13 @@ const structureRows = [
   ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ];
 const docsRows = [
-  ['missing component page', f => f.alter('page = "docs/app.md"', ''), ['missing_page', 'orphan_page']],
-  ['shared component page leaves only the orphan finding', f => f.alter('page = "docs/project.md"', 'page = "docs/app.md"'), ['orphan_page']],
-  ['orphan scope', put('docs/orphan.md', '# Orphan\n'), 'orphan_page'],
+  ['missing component page', f => f.alter('page = "docs/app.md"', ''), 'missing_page'],
+  ['shared component page keeps its canonical claim', f => f.alter('page = "docs/project.md"', 'page = "docs/app.md"')],
+  ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')],
+  ['unowned maintained page', alter('"docs/**", #', '"loose/**", "docs/**", #', { 'loose/page.md': '# Page\n' }),
+    ['structure/unmapped_file', 'orphan_page']],
+  ['second owned page is checked', put('docs/extra.md', '# Extra\n\n[missing](bad)\n'), 'link'],
+  ['canonical outside docs', alter('page = "docs/app.md"', 'page = "src/page.md"', { 'src/page.md': '# Page\n' })],
   ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'],
   ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'],
   ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
@@ -258,7 +262,8 @@ for (const [name, before, after, category, counts, note] of [
   ['structure rises when docs fall', { [appPage]: '# App\n\n### Features\n' }, { [appPage]: appBody, stray: 'x\n' }, 'structure', '0 -> 1'],
   ['docs rises when structure falls', { stray: 'x\n' }, { stray: null, [projectPage]: projectTitle + '[Missing](missing.md)\n' }, 'docs', '0 -> 1'],
   ['structure rises from 1 to 2', { stray1: 'x\n' }, { stray2: 'x\n' }, 'structure', '1 -> 2'],
-  ['docs rises from 1 to 2', { 'docs/orphan1.md': '# Orphan\n' }, { 'docs/orphan2.md': '# Orphan\n' }, 'docs', '1 -> 2'],
+  ['docs rises from 1 to 2', { [appPage]: appBody + '[one](bad)\n' }, { [projectPage]: projectTitle + '[two](bad)\n' }, 'docs', '1 -> 2'],
+  ['owned pages on both sides', { 'docs/orphan1.md': '# Orphan\n' }, { 'docs/orphan2.md': '# Orphan\n' }, 'docs', null],
   ['duplicate owners rise as lines fall', { [main]: 'one\ntwo\n' }, { [main]: 'one\n', [mapFile]: fixtureMap({}, { role: 'app' }) }, 'duplicateOwners', '0 -> 1'],
   ['reach-ins rise', {}, { [mapFile]: map.replace(use(), use('write')) }, 'reachIns', '0 -> 1'],
   ['component count with Hull-New still ratchets', {}, { [mapFile]: map + future }, 'components', '2 -> 3',
@@ -267,8 +272,9 @@ for (const [name, before, after, category, counts, note] of [
   const base = f.baseline(before);
   if (note) f.commit('Propose ownership\n\n' + note, after);
   else f.baseline(after);
-  const { diagnostics } = f.expect(1, 'check', '--base', base);
-  assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), ['REGRESSION ' + category + ' ' + counts]);
+  const { base: prior, candidate, diagnostics } = f.expect(counts ? 1 : 0, 'check', '--base', base);
+  assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
+  if (!counts) assert.deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
   if (note) assert.ok(diagnostics.includes(note));
 });
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {

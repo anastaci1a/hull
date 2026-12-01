@@ -285,7 +285,7 @@ function maintained(files, map) {
     bytes && file.endsWith('.md') && (claims.has(file) || matches(map.docs, file))).map(([file]) => file));
   return { pages, claims };
 }
-function documentation(files, map, entries, add) {
+function documentation(files, map, entries, ownersOf, add) {
   const { pages, claims } = maintained(files, map);
   for (const [name, { page }] of entries) if (!pages.has(page)) add('missing_page', name, page, [name]);
   const cache = new Map(), dirs = new Set(['.']);
@@ -301,7 +301,7 @@ function documentation(files, map, entries, add) {
     return cache.set(file, { meta, body, tokens, headings, anchors }).get(file);
   }
   for (const file of pages) {
-    if (!claims.has(file)) add('orphan_page', file);
+    if (!claims.has(file) && !ownersOf(file).length) add('orphan_page', file);
     const { meta, body, tokens, headings } = readPage(file);
     prose(body, tokens, detail => add('prose', file, detail));
     if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
@@ -385,7 +385,7 @@ function measure(files, map, facts, moved = new Map(), record) {
   };
   boundaries(entries, map.components, report);
   const components = structure(files, map.components, entries, ownersOf, report('structure'));
-  documentation(files, map, entries, report('docs'));
+  documentation(files, map, entries, ownersOf, report('docs'));
   Object.assign(facts, { totals, findings });
   return components;
 }
