@@ -21,6 +21,6 @@ List qualified symbols in names. Prefix public and uses with command:, config:, 
 
 Check compares the checkout with HEAD. Check --base REF compares the integrated Git tree with REF. The Action checks the PR merge against its target. Push checks use the previous commit, with the default branch merge base for a new branch.
 
-Counts only fall or hold. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Tests cannot exceed production per owner. Run init to record the score.
+Before changing code, inventory repeated logic, implement it once for reuse everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Counts only fall or hold. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Tests cannot exceed production per owner. Run init to record the score.
 
 Every budget edit needs review. Use productionbudget for a strict physical production ceiling. The trusted gate pins the project reviewer’s Ed25519 public PEM in HULL_REVIEW_KEY. Sign the emitted budget object as compact JSON, a space and the reason. Annotate tag hull-budget/PARENT/CANDIDATE on CANDIDATE with BASE64_SIGNATURE JSON REASON. Other loosening remains blocked.
