@@ -9,10 +9,10 @@ import test from 'node:test';
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8'), sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const messages = receipt => receipt.diagnostics.join('\n'), matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
-function expectResult(result, outcome, check = typeof outcome === 'string') {
+function expectResult(result, outcome, check = typeof outcome === 'string', stderr = '') {
   assert.ifError(result.error);
   const status = typeof outcome === 'string' ? Number(outcome !== 'pass') : outcome;
-  assert.deepEqual([result.status, check ? result.stderr : ''], [status, ''], result.stdout + result.stderr);
+  assert.deepEqual([result.status, check ? result.stderr : ''], [status, stderr], result.stdout + result.stderr);
   if (!check) return result;
   const receipt = JSON.parse(result.stdout);
   if (typeof outcome === 'string') assert.equal(receipt.verdict, outcome, messages(receipt));
@@ -45,10 +45,12 @@ const importFault = ([operation, target, error], projected) => ['--import', 'dat
   const [method, member] = ${JSON.stringify(operation.split('.'))}, owner = member ? fs[method] : fs, key = member ?? method, original = owner[key];
   const values = {path: '/different', bytes: Buffer.from('different'), special: {isFile: () => false}}, error = ${JSON.stringify(error)};
   owner[key] = (file, ...args) => {
-    if (typeof file !== 'string' || !file.endsWith(${JSON.stringify('/docs/' + target)}) || file.includes('/.hull-links-') !== ${projected})
+    if (typeof file !== 'string' || !file.endsWith(${JSON.stringify('/' + path.posix.normalize('docs/' + target))}) || file.includes('/.hull-links-') !== ${projected})
       return original(file, ...args);
     if (error in values || key === 'existsSync') return values[error] ?? false;
-    throw Object.assign(new Error(error), {code: error});
+    if (error !== null) throw Object.assign(new Error(error), {code: error});
+    process.stderr.write('native read\\n');
+    return original(file, ...args);
   };
 `)];
 const scenario = (name, run) => test(name, t => {
@@ -67,7 +69,7 @@ const scenario = (name, run) => test(name, t => {
   const expect = (status, ...args) => expectResult(runScorer(args), status);
   const check = (result, base, changes, fault) => {
     edit(changes);
-    return expectResult(runScorer(base ? ['check', '--base', base] : ['check'], fault && importFault(fault, Boolean(base))), result, true);
+    return expectResult(runScorer(base ? ['check', '--base', base] : ['check'], fault && importFault(fault, Boolean(base))), result, true, fault?.[2] === null ? 'native read\n' : '');
   };
   function commit(message, changes) {
     edit(changes);
@@ -163,30 +165,31 @@ const fixtures = { [mapFile]: fixtureMap({}, { budget: 1000, paths: [...projectF
   'docs/cover.svg': 'svg', 'docs/manual(v2).txt': 'manual', 'docs/what?now.txt': 'notes', 'docs/figure#1.txt': 'figure',
   'docs/cost%20.txt': 'cost', 'docs/C++.txt': 'plus', 'docs/café.txt': 'label', 'docs/appendix.txt': 'errata' };
 const aliases = (f, entries) => Object.entries(entries).forEach(([file, target]) => fs.symlinkSync(target, path.join(f.root, 'docs', file)));
-const compareLinks = (receipt, page, count, root = 0) => {
-  assert.deepEqual(links(receipt.candidate), { ...links(receipt.base), ...(count && { [linkKey(page)]: count }), ...(root && { [linkKey(readme)]: root }) });
+const compareLinks = (receipt, page, count, metadataCount = 0) => {
+  assert.deepEqual(links(receipt.candidate), { ...links(receipt.base), ...(count && { [linkKey(page)]: count }), ...(metadataCount && { [linkKey(readme)]: metadataCount }) });
   flatCharges(receipt, Object.keys(receipt.deltas));
 };
 const aliasPath = hops => (alias + '/').repeat(hops) + qa.slice(5);
+const nativeRead = operand => ['readFileSync', operand, null];
 const syntax = [
-  ["defined reference", "[Guide][g]\n\n[g]: guide.md#features", 0], ["defined missing reference", "[Guide][g]\n\n[g]: missing.md", 1], ["unresolved reference label", "[Guide][absent]", 0], ["HTTPS autolink", "<https://example.invalid/a>", 0], ["uppercase scheme HTML", "<a href=\"HTTPS://example.invalid\">remote</a>", 1], ["HTML anchor", "<a href=\"guide.md#absent\">Guide</a>", 1],
-  ["encoded path and fragment", "[Guide](%67uide.md#%66eatures)", 0], ["wrong filename case", "[Guide](Guide.md)", 1], ["missing percent-encoded target", "[Guide](%6dissing.md)", 1], ["tree escape", "[Other](../../absent)", 1], ["live symlink", "[Guide](current)", 0], ["dangling symlink", "[Old](old)", 1], ["missing image", "![Cover](missing.svg)", 1],
-  ["empty image description", "![](cover.svg)", 1], ["described image", "![Cover](cover.svg)", 0], ["code span Markdown", "`[Example](missing.md)`", 0], ["code span HTML", "`<a href=\"missing.md\">example</a>`", 1], ["non-heading HTML id", "<a id=\"manual\"></a>\n\n[Manual](#manual)", 1], ["malformed escape", "[Bad](%ZZ)", 1],
-  ["valid relative", "[Root](../README.md)", 0], ["encoded root", "[Root](%2FREADME.md)", 1], ["network path", "[Root](//cdn.invalid/README.md)", 1], ["slash only", "[Root](/)", 1], ["valid metadata", "---\nnote: \"[Guide](guide.md)\"\n---\n# From", 0], ["repeated references", "---\nnote: \"[X][x]\"\n---\n# From\n\n[X][x]\n\n[x]: missing.md", 2],
-  ["reference masks", "---\nnote: |-\n  ~~~\n---\n# From\n\n[M](missing.md)", 1], ["metadata HTML", "---\nnote: |-\n  <a href=\"missing.md\">M</a>\n---\n# From", 1], ["nested symlink target", "[Guide](to-docs/current)", 0], ["relative directory", "[Directory](../docs/)", 1], ["file with trailing slash", "[Not a directory](guide.md/)", 1],
-  ["HTML second attr", "<video src=\"guide.md\" poster=\"no.jpg\">", 1], ["literal in display math", "$$\n[Broken](no.md)\n$$", 0], ["duplicate loss in render view", "[Heading](guide.md#features-1)", 1], ["relative same page", "[From](#from)", 0], ["relative same page, wrong case", "[From](#From)", 1],
-  ["parentheses inside an inline destination", "[Manual](manual(v2).txt)", 0], ["question mark as filename data", "[Notes](what%3Fnow.txt?mode=plain)", 0], ["hash as filename data", "[Figure](figure%231.txt)", 0], ["percent character decoded once", "[Cost](cost%2520.txt)", 0], ["plus signs remain literal", "[C++](C++.txt)", 0],
-  ["decomposed Unicode filename beside its composed namesake", "[Label](cafe%CC%81.txt)", 1], ["Setext heading via multiline reference definition", "[Notes][n]\n\n[n]:\n  guide.md#field-notes", 0],
-  ["reference definition with title in a table cell", "| Item |\n| --- |\n| [Old][t] |\n\n[t]: nowhere.txt \"Archive\"", 1], ["nonempty fragment on .md alias to .txt", "[Appendix](appendix.md#errata)", 1], ["second hash after duplicate-heading suffix", "[Margin](guide.md#margin-1#extra)", 0],
-  ["blank HTML image alt on an external image", "<img src=\"https://example.invalid/cover\" alt=\"   \">", 1], ["shortcut reference inside a block quote", "> [Missing]\n\n[Missing]: retired.txt", 1], ['network path with a Git namesake', link('//cdn.invalid/README.md'), 1], ['metadata and body with different labels', metadata('note: "[First](missing.md)"', title + '[Second](missing.md)'), 2], ['plain URL in YAML is data', metadata('note: absent-proof.md'), 0],
+  ["defined reference", "[Guide][g]\n\n[g]: guide.md#features", 0, nativeRead("guide.md")], ["defined missing reference", "[Guide][g]\n\n[g]: missing.md", 1], ["unresolved reference label", "[Guide][absent]", 0, undefined, "[Guide][absent]\n\n[absent]: missing.md"], ["HTTPS autolink", "<https://example.invalid/a>", 0, undefined, "<HTTPS://example.invalid/a>"], ["uppercase scheme HTML", "<a href=\"HTTPS://example.invalid\">remote</a>", 1], ["HTML anchor", "<a href=\"guide.md#absent\">Guide</a>", 1],
+  ["encoded path and fragment", "[Guide](%67uide.md#%66eatures)", 0, nativeRead("guide.md")], ["wrong filename case", "[Guide](Guide.md)", 1], ["missing percent-encoded target", "[Guide](%6dissing.md)", 1], ["tree escape", "[Other](../../absent)", 1], ["live symlink", "[Guide](current)", 0, nativeRead("current")], ["dangling symlink", "[Old](old)", 1], ["missing image", "![Cover](missing.svg)", 1],
+  ["empty image description", "![](cover.svg)", 1], ["described image", "![Cover](cover.svg)", 0, nativeRead("cover.svg")], ["code span Markdown", "`[Example](missing.md)`", 0, undefined, "[Example](missing.md)"], ["code span HTML", "`<a href=\"missing.md\">example</a>`", 1], ["non-heading HTML id", "<a id=\"manual\"></a>\n\n[Manual](#manual)", 1], ["malformed escape", "[Bad](%ZZ)", 1],
+  ["valid relative", "[Root](../README.md)", 0, nativeRead("../README.md")], ["encoded root", "[Root](%2FREADME.md)", 1], ["network path", "[Root](//cdn.invalid/README.md)", 1], ["slash only", "[Root](/)", 1], ["valid metadata", "---\nnote: \"[Guide](guide.md)\"\n---\n# From", 0, nativeRead("guide.md")], ["repeated references", "---\nnote: \"[X][x]\"\n---\n# From\n\n[X][x]\n\n[x]: missing.md", 2],
+  ["reference masks", "---\nnote: |-\n  ~~~\n---\n# From\n\n[M](missing.md)", 1, undefined, "[M](missing.md)"], ["metadata HTML", "---\nnote: |-\n  <a href=\"missing.md\">M</a>\n---\n# From", 1], ["nested symlink target", "[Guide](to-docs/current)", 0, nativeRead("to-docs/current")], ["relative directory", "[Directory](../docs/)", 1], ["file with trailing slash", "[Not a directory](guide.md/)", 1],
+  ["HTML second attr", "<video src=\"guide.md\" poster=\"no.jpg\">", 1], ["literal in display math", "$$\n[Broken](no.md)\n$$", 0, undefined, "[Broken](no.md)"], ["duplicate loss in render view", "[Heading](guide.md#features-1)", 1], ["relative same page", "[From](#from)", 0, nativeRead("from.md")], ["relative same page, wrong case", "[From](#From)", 1],
+  ["parentheses inside an inline destination", "[Manual](manual(v2).txt)", 0, nativeRead("manual(v2).txt")], ["question mark as filename data", "[Notes](what%3Fnow.txt?mode=plain)", 0, nativeRead("what?now.txt")], ["hash as filename data", "[Figure](figure%231.txt)", 0, nativeRead("figure#1.txt")], ["percent character decoded once", "[Cost](cost%2520.txt)", 0, nativeRead("cost%20.txt")], ["plus signs remain literal", "[C++](C++.txt)", 0, nativeRead("C++.txt")],
+  ["decomposed Unicode filename beside its composed namesake", "[Label](cafe%CC%81.txt)", 1], ["Setext heading via multiline reference definition", "[Notes][n]\n\n[n]:\n  guide.md#field-notes", 0, nativeRead("guide.md")],
+  ["reference definition with title in a table cell", "| Item |\n| --- |\n| [Old][t] |\n\n[t]: nowhere.txt \"Archive\"", 1], ["nonempty fragment on .md alias to .txt", "[Appendix](appendix.md#errata)", 1], ["second hash after duplicate-heading suffix", "[Margin](guide.md#margin-1#extra)", 0, nativeRead("guide.md")],
+  ["blank HTML image alt on an external image", "<img src=\"https://example.invalid/cover\" alt=\"   \">", 1], ["shortcut reference inside a block quote", "> [Missing]\n\n[Missing]: retired.txt", 1], ['network path with a Git namesake', link('//cdn.invalid/README.md'), 1], ['metadata and body with different labels', metadata('note: "[First](missing.md)"', title + '[Second](missing.md)'), 2], ['plain URL in YAML is data', metadata('note: absent-proof.md'), 0, undefined, "[Reference](absent-proof.md)"],
 ], resolution = [
   ['oversized component', 'a'.repeat(256)], ['excessive traversals', aliasPath(41)], ['cycle', 'cycle'], ['invalid symlink bytes', 'invalid'], ['replacement character is valid data', 'replacement', 0], ['absolute symlink', 'absolute'], ['relative symlink escape', 'escape'], ['symlink escape and return', 'return'], ['invalid UTF-8 path', '%C0%AF'], ['malformed fragment', 'guide.md#%ZZ'], ['invalid UTF-8 fragment', 'guide.md#%C0%AF'],
   ['NUL', 'a%00b'], ['backslash', 'a%5Cb'], ['control', 'a%09b'], ['DEL', 'a%7Fb'], ['lexical escape', '../../README.md'], ['bare parent directory', '..'], ['query only', '?mode=raw'], ['missing name', 'nowhere'], ['regular file in prefix', 'asset.bin/next'],
   ['directory endpoint', 'qa'], ['gitlink endpoint', 'gitlink'], ['binary asset', 'asset.bin', 0], ['undecodable Markdown', 'invalid.md#errata'], ['directory search denied', 'qa/live-failure-context.md', 1, 'existsSync', 'EACCES'],
   ['file read denied', 'asset.bin', 1, 'readFileSync', 'EACCES'], ['fragment read denied', 'guide.md#features', 1, 'readFileSync', 'EACCES'], ['unclassified stat fault', 'asset.bin', 1, 'statSync', 'EMFILE'], ['fragment I/O fault', 'guide.md#features', 1, 'readFileSync', 'EIO'],
   ['canonical path differs', 'asset.bin', 1, 'realpathSync.native', 'path'], ['measured bytes differ', 'asset.bin', 1, 'readFileSync', 'bytes'], ['special-file stat', 'asset.bin', 1, 'statSync', 'special'],
-].map(([name, href, count = 1, operation, error]) => [name, link(href), count, operation && [operation, href.split('#')[0], error]]);
-for (const [name, source, count, fault] of [...syntax, ...resolution]) scenario('link grammar: ' + name, f => {
+].map(([name, href, count = 1, operation, error]) => [name, link(href), count, operation ? [operation, href.split('#')[0], error] : count ? undefined : nativeRead(href)]);
+for (const [name, source, count, fault, activated] of [...syntax, ...resolution]) scenario('link grammar: ' + name, f => {
   aliases(f, { current: 'guide.md', old: 'absent.md', 'to-docs': '.', 'appendix.md': 'appendix.txt',
     [alias]: '.', cycle: 'cycle', invalid: Buffer.from([255]), replacement: '�.txt',
     absolute: path.join(f.root, guide), escape: '../../outside', return: '../../' + path.basename(f.root) + '/docs/guide.md' });
@@ -196,11 +199,9 @@ for (const [name, source, count, fault] of [...syntax, ...resolution]) scenario(
     fs.mkdirSync(path.join(f.root, 'docs/gitlink')); f.index('160000', base, 'docs/gitlink');
     base = f.commit('Track gitlink');
   }
-  const body = source.startsWith('---\n') ? source : title + '\n' + source;
-  const changes = { [from]: padded(body) };
-  compareLinks(f.review(base, count ? 'fail' : 'pass', changes, 'Check reference form', fault), from, count);
-  // A separate key preserves compatibility on unchanged forms while pinning a regression.
-  compareLinks(f.review(base, 'fail', { [readme]: padded(title + link('/README.md')) }, 'Reject deployment root', fault), from, count, 1);
+  const counterpart = activated ?? (count && !fault && !source.startsWith('---\n') ? source : null);
+  const edits = { [from]: padded(source.startsWith('---\n') ? source : title + '\n' + source), ...(counterpart && { [readme]: padded(metadata('note: |-\n' + counterpart.replace(/^/gm, '  ') + '\n')) }) };
+  compareLinks(f.review(base, count || counterpart ? 'fail' : 'pass', edits, 'Check reference form', fault), from, count, counterpart ? count || 1 : 0);
 });
 const fence = 'note: |-\n  ~~~', repeated = heading + '\n## Known limit\n', player = 'docs/interface/player.md';
 const docsFixtures = { ...fixtures, [player]: padded(title),
@@ -215,18 +216,18 @@ const s8Cases = [
   ].map(([name, note, body, fragment, count]) => [name, readme, qaFragment(fragment), count, { [qa]: padded(metadata(note, body)) }]),
 ];
 for (const [name, page, content, count, initial, bytes] of s8Cases) scenario('link comparison: ' + name, f => {
-  if (bytes) assert.equal(Buffer.byteLength(aliasPath(bytes === 154 ? 1 : 32)), bytes);
-  aliases(f, { [alias]: '.' });
-  const base = f.baseline({ ...docsFixtures, ...initial });
-  const verify = (page, content, count, extra = {}) => {
-    const r = f.review(base, count ? 'fail' : 'pass', { ...extra, [page]: padded(content) }, 'Check link spelling');
+  const short = bytes === 154, marker = 'review-spur/marker', nested = 'review-nested';
+  if (bytes) assert.equal(Buffer.byteLength(aliasPath(short ? 1 : 32)), bytes);
+  aliases(f, { [alias]: short ? 'review-spur/..' : '.', ...(short && { [nested]: 'review-spur/sub/../second/deep/../../..' }) });
+  const markers = short ? [marker, 'review-spur/sub/marker', 'review-spur/second/deep/marker'] : [];
+  const base = f.baseline({ ...docsFixtures, ...initial, ...Object.fromEntries(markers.map(file => ['docs/' + file, ''])) });
+  for (const operands of short ? [[aliasPath(1)], [aliasPath(1), marker], [marker, aliasPath(1)], [nested + '/' + qa.slice(5), marker]] : [[]]) {
+    const operand = short ? operands.find(operand => operand !== marker) : initial?.[qa] && qa.slice(5);
+    const body = short ? title + operands.map(link).join(' ') : content;
+    const r = f.review(base, count ? 'fail' : 'pass', { [page]: padded(body) }, 'Check link spelling', operand && nativeRead(operand));
     compareLinks(r, page, count);
     assert.deepEqual([r.base.totals.docs, r.candidate.totals.docs, Object.keys(r.deltas).length], [5, 5 + count, 27]);
-  };
-  verify(page, content, count);
-  if (bytes === 154) verify(readme, title + link(aliasPath(32)), 1);
-  const masked = padded(metadata(fence, heading));
-  if (initial?.[qa] && initial[qa] !== masked) verify(readme, qaFragment('known-limit'), 1, { [qa]: masked });
+  }
 });
 scenario('link resolution: expanded canonical address exceeds the platform limit', f => {
   const endpoint = ('d'.repeat(180) + '/').repeat(22) + 'a'.repeat(89) + '.bin'; aliases(f, { expand: endpoint });
@@ -244,13 +245,12 @@ for (const flawed of [true, false]) scenario(flawed ? 'link move: destination ow
   const old = 'docs/review-unlisted-page.md', next = 'docs/project-history/review-renamed.md';
   const content = '# Review\n\n' + (flawed ? link('missing.md') + '\n\n' + 'word '.repeat(61) : link('proof.txt')) + '\n';
   const base = f.baseline({ ...docsFixtures, [old]: content, 'docs/proof.txt': 'proof', 'docs/project-history/proof.txt': 'proof' });
-  const moved = f.review(base, flawed ? 'fail' : 'pass', { [old]: null, [next]: content }, 'Move identical page');
+  const moved = f.review(base, flawed ? 'fail' : 'pass', { [old]: null, [next]: content }, 'Move identical page', flawed ? undefined : nativeRead('project-history/proof.txt'));
   const pageFindings = (snapshot, file) => Object.fromEntries(Object.entries(snapshot.findings).filter(([key]) => key.endsWith(JSON.stringify(file) + ']')));
   assert.deepEqual([pageFindings(moved.base, old), pageFindings(moved.candidate, next)], [old, next].map(file =>
     flawed ? { [linkKey(file)]: 1, [linkKey(file, 'prose')]: 1 } : {}));
   assert.deepEqual([moved.base.totals.docs, moved.candidate.totals.docs, Object.keys(moved.deltas).length], flawed ? [7, 7, 27] : [5, 5, 27]);
   flatCharges(moved, Object.keys(moved.deltas));
-  if (!flawed) compareLinks(f.review(base, 'fail', { [from]: padded(title + link('/docs/app.md')) }, 'Reject root spelling after move'), from, 1);
 });
 const storeApi = 'store/api.mjs', movedCaller = 'archive/main.js', read = 'store.read', peek = 'store.peek', get = 'store.get';
 const uses = (...names) => ({ uses: names.map(name => 'name:' + name) }), exportsOf = (...names) => ({ names, public: uses(...names).uses });

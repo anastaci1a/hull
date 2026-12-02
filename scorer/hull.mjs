@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
-
 const { Marked } = createRequire(import.meta.url)('marked');
 const markdown = new Marked({ gfm: true, extensions: [{
   name: 'displayMath', level: 'block', start: source => source.indexOf('$$'),
@@ -234,6 +233,7 @@ function resolve(files, dirs, target, materialize) {
   while (parts.length) {
     const part = parts.pop();
     if (!dirs.has(at)) return;
+    materialize?.(at);
     if (!part || part === '.') continue;
     at = path.posix.join(at, part);
     if (at === '..') return;
@@ -241,7 +241,7 @@ function resolve(files, dirs, target, materialize) {
     if (!bytes) continue;
     const link = utf8.decode(bytes);
     if (!link || forbidden.test(link) || path.posix.isAbsolute(link) || ++hops > 40) return;
-    if (materialize) materialize(at, bytes, true);
+    materialize?.(at, bytes, true);
     at = path.posix.dirname(at);
     parts.push(...link.split('/').reverse());
   }
@@ -272,14 +272,14 @@ function documentation(files, entries, ownersOf, add, root, projection) {
   const claims = new Set(entries.map(([, component]) => component.page)), cache = new Map(), dirs = new Set(['.']), written = new Set();
   for (const [name, { page }] of entries) if (!files.get(page)?.bytes) add('missing_page', name, page, [name]);
   for (const file of files.keys()) for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir)) dirs.add(dir);
-  const materialize = projection && ((file, bytes, link) => {
+  const materialize = projection ? (file, bytes, link) => {
     if (written.has(file)) return;
     const destination = path.join(root(), file);
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
+    fs.mkdirSync(bytes ? path.dirname(destination) : destination, { recursive: true });
     if (link) fs.symlinkSync(bytes, destination);
-    else fs.writeFileSync(destination, bytes, { flag: 'wx' });
+    else if (bytes) fs.writeFileSync(destination, bytes, { flag: 'wx' });
     written.add(file);
-  });
+  } : undefined;
   const headingsOf = tokens => tokens.filter(token => token.type === 'heading');
   const ids = headings => new Set([...Map.groupBy(headings, token => slug(token.text))]
     .flatMap(([id, group]) => group.map((_, i) => i ? id + '-' + i : id)));
@@ -312,7 +312,7 @@ function documentation(files, entries, ownersOf, add, root, projection) {
         const target = location ? path.posix.join(path.posix.dirname(file), decoded) : file, real = resolve(files, dirs, target, materialize);
         if (!real) throw new Error('missing local target');
         const { bytes } = files.get(real);
-        if (materialize) materialize(real, bytes);
+        materialize?.(real, bytes);
         const directory = root(), operand = path.join(directory, target), canonical = path.join(directory, real);
         if (!fs.existsSync(operand) || fs.realpathSync.native(operand) !== canonical ||
           !fs.statSync(operand).isFile() || !fs.readFileSync(operand).equals(bytes)) throw new Error('unverified local target');
