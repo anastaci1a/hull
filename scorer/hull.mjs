@@ -24,7 +24,7 @@ function localTarget(file, href) {
   return { target, hash: hash ? decodeURIComponent(hash) : '' };
 }
 const markdownPage = file => /\.(md|markdown|mdown|mkd|mkdn|mkdown)$/i.test(file);
-const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml', noMap = { components: {}, declaredProduction: [] };
+const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml', noMap = { components: Object.create(null), declaredProduction: [] };
 const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]';

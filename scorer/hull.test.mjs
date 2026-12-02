@@ -389,20 +389,22 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
 const three = 'one\ntwo\nthree\n', ownedCharge = bytes => bytes.split('\n').length - 1 + 6;
-const seed = (app = {}, spare = 0) => fixtureMap({ budget: 3, ...app }, { budget: ownedCharge(fixtureMap(app)) + spare });
+const seed = (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: ownedCharge(fixtureMap(app)) + spare }, [owner]);
 const policy = (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: seed(app) }, 'Adopt policy');
 const survey = { [mapFile]: null, [main]: three, stray: 'Unowned\n' };
 const adoption = (name, run) => scenario('adoption: ' + name, f => run(f, f.commit('Survey', survey)));
 for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const signed of [false, true])
   adoption((physical ? 'physical' : 'ordinary') + ' cap ' + cap + (signed ? ', signed' : ', unsigned'), (f, base) => {
     const app = physical ? { budget: undefined, productionbudget: cap, nonhandwritten: [main] } : { budget: cap };
-    const spare = Number(signed && !physical && cap === 2), bytes = seed(app, spare);
-    const head = f.commit('Adopt policy', { [mapFile]: bytes }), charge = ownedCharge(bytes);
-    const edge = budgetEdge(f, base, head, [['app', null, physical ? 'production:' + cap : cap], ['project', null, charge + spare]]);
+    const spare = Number(signed && !physical && cap === 2), owner = !physical && cap >= 3 ? 'constructor' : 'app';
+    if (owner === 'constructor') for (const neighbor of ['__proto__', 'toString'])
+      assert.match(messages(f.check('unknown', undefined, { [mapFile]: seed(app, spare, neighbor) })), /unsupported map syntax/);
+    const head = f.commit('Adopt policy', { [mapFile]: seed(app, spare, owner) }), charge = ownedCharge(f.read(mapFile));
+    const edge = budgetEdge(f, base, head, [[owner, null, physical ? 'production:' + cap : cap], ['project', null, charge + spare]]);
     if (signed) signBudget(f, edge);
     const fits = cap >= 3 && (cap === 3 || signed), receipt = f.check(fits ? 'pass' : 'fail', base);
     assert.deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"stray"]']],
-      [edge, { app: { total: physical ? 0 : 3, production: 3, tests: 0 }, project: { total: charge, production: 0, tests: 0 } }, 1]);
+      [edge, { [owner]: { total: physical ? 0 : 3, production: 3, tests: 0 }, project: { total: charge, production: 0, tests: 0 } }, 1]);
     if (signed) assert.match(messages(receipt), /^Hull-Budget: /m);
     if (!fits) return assert.match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
     const within = three + (cap === 4 ? 'fourth\n' : '');
@@ -475,13 +477,11 @@ scenario('init using another state directory leaves the checkout alone', (f, t) 
   assert.deepEqual([f.git('status', '--porcelain'), fs.existsSync(path.join(f.root, scoreFile))], [before, false]);
 });
 for (const [name, before, after, diagnostic] of [
-  ['foreign exemption', 'budget = 20', 'budget = 20\nnonhandwritten = ["docs/app.md"]'],
-  ['absent literal exemption', 'budget = 20', 'budget = 20\nnonhandwritten = ["src/*"]'],
   ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/],
-  ['unknown keys', 'budget = 20', 'budget = 20\nmystery = []'],
   ['unsupported wildcard', 'src/**', 'src/*.js'], ['noncanonical path', 'src/**', 'src/../**'],
-  ...[['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'], ['duplicate field', '20\nbudget = 20']]
-    .map(([name, value]) => [name, 'budget = 20', 'budget = ' + value]),
+  ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
+    ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
+    ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, 'budget = 20', 'budget = ' + value]),
 ]) scenario('invalid map: ' + name, f => {
   f.alter(before, after);
   const { stderr } = f.expect(1, 'init');
