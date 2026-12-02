@@ -384,7 +384,6 @@ function stampPages(root, files, requested) {
     if (!markdownPage(file) || !files.get(file)?.bytes) throw new Error('expected a maintained Markdown page: ' + file);
     const { open, meta, close, body } = splitPage(text(files, file));
     const stamp = freshness(files, file, meta);
-    if (!stamp) throw new Error('no hull_files list in ' + file);
     stamp.rows[stamp.index] = stamp.line + (open.endsWith('\r\n') ? '\r\n' : '\n');
     return [path.join(root, file), open + stamp.rows.join('') + close + body];
   }).forEach(([file, content]) => atomicWrite(file, content));
