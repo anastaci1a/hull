@@ -111,12 +111,12 @@ const findings = { structure: [
 ], docs: [
   ['missing component page', alter('page = "docs/app.md"', ''), 'missing_page'], ['shared component page keeps its canonical claim', alter('page = "docs/project.md"', 'page = "docs/app.md"')], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
   ['canonical outside docs', alter('page = "docs/app.md"', 'page = "src/page.md"', { 'src/page.md': '# Page\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
-  ...[['missing H1', '## Features\n'], ['heading jump', '# App\n\n### Features\n']].map(([name, body]) => [name, put(appPage, body), 'prose']),
+  ...[['missing H1', '## Features\n'], ['heading jump', '# App\n\n### Features\n']].map(([name, body]) => [name, put(appPage, body), 'prose']), ['tagged JS', put(appPage, appBody + '\n```js\nconst x = 3;\n```\n')], ['hidden formula', put(appPage, appBody + '\n<!-- `x = y` -->\n')],
   ['math in raw code', put(appPage, '# App\n\n```text\nx = y\n```\n\n## Features\n'), 'prose'], ['display math is recognized', put(appPage, '# App\n\n$$\nx = y\n$$\n\n## Features\n')], ['bad local target', projectLink('[Missing](no.md)\n'), 'link'], ['repository-root links from a nested page', projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), ['link', 'link', 'link']],
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'],
+  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['undecodable page', put(appPage, Buffer.from([255])), ['link', 'link']], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'],
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -130,7 +130,7 @@ for (const [category, rows] of Object.entries(findings)) for (const [name, chang
   });
 for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
   ['source bytes', put(main, 'changed\n')], ['declared path', f => f.alter(main, 'src/alias.js', appPage, { 'src/alias.js': f.read(main) })], ['source after a blank line', put('src/second.js', 'changed\n'), spacedDeclaration], ['missing source named after a blank line', put('src/second.js', null), spacedDeclaration, 'invalid or missing described file src/second.js'],
-  ['malformed list row after a blank line', f => f.alter('  - src/second.js', 'src/second.js', appPage), spacedDeclaration, 'expected a file path on each hull_files list row'],
+  ['comment before input', put(main, 'changed\n'), declaration.replace('  -', '  # generated inputs\n  -')], ['malformed list row after a blank line', f => f.alter('  - src/second.js', 'src/second.js', appPage), spacedDeclaration, 'expected a file path on each hull_files list row'],
 ]) scenario('stamp checks a change in ' + name, f => {
   if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
   const original = (inputs + appBody).replaceAll('\n', '\r\n'); f.put(appPage, original); f.expect(0, 'stamp', appPage, '--root', 'src');
@@ -141,12 +141,12 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   matchAll(output, /^docs\/stale_page /m, /^REGRESSION docs 0 -> 1$/m);
   assert.ok(output.includes(detail), output);
 });
-for (const [name, input, target = appPage] of [
-  ['unmapped page', null, 'not-maintained.md'], ['page without a declaration'], ['missing input', 'src/missing.js'], ['input outside the project', '../main.js'],
+for (const [name, input, target = appPage, attempts = 1] of [
+  ['unmapped page', null, 'not-maintained.md'], ['page without a declaration'], ['missing input', 'src/missing.js'], ['input outside the project', '../main.js'], ['second list', 'src/main.js\nhull_files:\n  - src/main.js'], ['two hashes', 'src/main.js\nhull_hash: a\nhull_hash: b'], ['self-listing page', appPage, appPage, 2],
 ]) scenario('stamp refuses ' + name, f => {
   if (input) f.put(appPage, declaration.replace(main, input) + '# App\n');
-  const before = f.read(appPage); f.expect(1, 'stamp', target);
-  assert.equal(f.read(appPage), before);
+  const before = f.read(appPage);
+  for (let attempt = 0; attempt < attempts; attempt++) { f.expect(1, 'stamp', target); assert.equal(f.read(appPage), before); }
 });
 const appPaths = '["src/**"]', future = component('future', { paths: ['future/**'], page: appPage });
 const mapEdit = (before, after) => [map, map.replace(before, after)], recursive = before => mapEdit(appPaths, before).reverse();
@@ -237,9 +237,9 @@ scenario('link resolution: expanded canonical address exceeds the platform limit
   compareLinks(f.check('fail', base), from, 1);
 });
 scenario('link resolution: incomplete checkout inventory retains attributable findings', f => {
-  f.baseline({ ...fixtures, 'docs/asset.bin': 'asset' });
+  const base = f.baseline({ ...fixtures, 'docs/asset.bin': 'asset' });
   const edits = { [from]: padded(title + link('asset.bin')), [readme]: padded(title + link('/README.md')) };
-  assert.deepEqual(links(f.check('unknown', undefined, edits, ['readFileSync', 'asset.bin', 'EACCES']).candidate), { [linkKey(from)]: 1, [linkKey(readme)]: 1 });
+  assert.deepEqual(links(f.check('unknown', undefined, edits, ['readFileSync', 'asset.bin', 'EACCES']).candidate), { [linkKey(from)]: 1, [linkKey(readme)]: 1 }); fs.writeFileSync(Buffer.concat([Buffer.from(f.root + '/src/'), Buffer.from([255])]), 'x\n'); f.review(base, 'unknown', {}, 'Add undecodable path');
 });
 for (const flawed of [true, false]) scenario(flawed ? 'link move: destination owns inherited link and prose' : 'link move: clean page stays clean', f => {
   const old = 'docs/review-unlisted-page.md', next = 'docs/project-history/review-renamed.md';
@@ -265,7 +265,7 @@ const callerPath = { paths: ['src/keep.js'], production: [] }, takeCallerPath = 
 for (const [name, before, after, finding, ownership, sourceChange] of [
   ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main], ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map], ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'budget requires signed review'], ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
   ['wildcard broadening', ...mapEdit(appPaths, '["**"]'), 'app adds path **'], ['new component', map, map + future, 'budget requires signed review'], ['removed docs inventory', ...mapEdit('"docs/**",', '')], ['adds a public name', fixtureMap(privateUse), fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }), ...reduction('reachIns')],
-  ['adds a dependency', fixtureMap({ ...publicUse, deps: [] }), fixtureMap(publicUse), ...reduction('reachIns')], ['narrower path', ...mapEdit(appPaths, '["src/*"]')], ['extra path already covered', ...mapEdit(appPaths, '["src/**", "src/*"]')],
+  ['adds a dependency', fixtureMap({ ...publicUse, deps: [] }), fixtureMap(publicUse), ...reduction('reachIns')], ['narrower path', ...mapEdit(appPaths, '["src/*"]')], ['extra path already covered', ...mapEdit(appPaths, '["src/**", "src/*"]')], ['narrows physical production', fixtureMap({ budget: undefined, productionbudget: 20 }), fixtureMap({ budget: undefined, productionbudget: 20, production: [] }), 'app drops production path ' + main], ['adds production path', ...mapEdit(production, 'production = ["src/**"]'), 'app adds production path src/**'], ['drops test path', fixtureMap({ tests: [testFile] }), map, 'app drops test path ' + testFile],
   ['equivalent recursive path replaces two depth ranges', ...recursive('["src/*", "src/*/**"]')], ['equivalent recursive path replaces three depth ranges', ...recursive('["src/*", "src/*/*", "src/*/*/**"]')], ['recursive path adds a missing intermediate depth', ...recursive('["src/*", "src/*/*/**"]'), 'app adds path src/**'],
   ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'], ['lower budget', ...mapEdit('budget = 20', 'budget = 1'), 'budget requires signed review'], ['erases uses', fixtureMap(privateUse), map, ['use binding ["app","name:project.write","project"]', reduction('reachIns')[0]], true],
   ...Object.entries(claims).map(([key, values]) => ['erases ' + key, fixtureMap({}, { [key]: values }), fixtureMap({ [key]: [] }, { [key]: values }), ...reduction('duplicateOwners')]),
@@ -291,7 +291,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   if (name === 'raised budget') {
     const head = f.commit('Raise owner limit'), { budget } = f.check(1, base);
     assert.deepEqual(budget, budgetEdge(f, base, head, [['app', 20, 21]]));
-    for (const valid of [false, true]) { signBudget(f, budget, valid); f.check(valid ? 'pass' : 1, base); }
+    signBudget(f, { ...budget, changes: [] }); f.check(1, base); for (const valid of [false, true]) { signBudget(f, budget, valid); f.check(valid ? 'pass' : 1, base); }
   }
   if (!ownership && !sourceChange) return;
   const changes = sourceChange ?? { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' };
@@ -480,7 +480,7 @@ scenario('init using another state directory leaves the checkout alone', (f, t) 
   assert.deepEqual([f.git('status', '--porcelain'), fs.existsSync(path.join(f.root, scoreFile))], [before, false]);
 });
 for (const [name, before, after, diagnostic] of [
-  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['noncanonical path', 'src/**', 'src/../**'],
+  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['non-Markdown page', 'page = "docs/app.md"', 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
   ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
     ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
     ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, 'budget = 20', 'budget = ' + value]),
