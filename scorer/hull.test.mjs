@@ -586,6 +586,20 @@ for (const [name, signed, outcome] of [['unsigned declaration', false, 'fail'], 
     if (signed) signBudget(f, budgetEdge(f, base, head, [['app', null, 3], ['project', null, owned], ['app', 'testexcess:0', 'testexcess:2']]));
     assert.match(messages(f.check(outcome, base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
   });
+for (const [value, detail] of [['x', /invalid map fields for component app/], [2 ** 53, /invalid map fields for component app/], [-1, /unsupported map syntax/], [1.5, /unsupported map syntax/]])
+  scenario('test excess: invalid value ' + JSON.stringify(value), f => {
+    assert.match(messages(f.check('unknown', undefined, { [mapFile]: fixtureMap({ tests: [testFile], testexcess: value }) })), detail);
+  });
+scenario('test excess: a lowered ceiling is enforced', f => {
+  const map = value => fixtureMap({ tests: [testFile], testexcess: value });
+  const base = f.baseline({ [mapFile]: map(4), [main]: 'one;', [testFile]: 'a;b;c;d;e;' });
+  assert.match(messages(f.review(base, 'fail', { [mapFile]: map(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
+});
+scenario('test excess: an unchanged declaration needs no signature', f => {
+  const map = fixtureMap({ tests: [testFile], testexcess: 5 });
+  const base = f.baseline({ [mapFile]: map, [main]: 'one;', [testFile]: 'a;b;c;d;' });
+  assert.doesNotMatch(messages(f.review(base, 'pass', { [main]: 'one;two;' }, 'Grow production')), /LOOSENED|REGRESSION/);
+});
 scenario('test proportion: a new owner starts at zero', f => {
   const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
   assert.match(messages(f.review(base, 'fail', { [mapFile]: map + extra, 'extra/main.js': 'one;', 'extra/spec.js': 'a;b;' }, 'Add owner')), /^REGRESSION test_proportion extra 0 -> 1$/m);
