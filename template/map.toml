@@ -8,5 +8,5 @@ config = ["package.json#scripts.test"]
 deps = []
 public = ["command:npm test"]
 uses = ["config:package.json#scripts.test"]
-budget = 5000
+budget = 20000
 page = "README.md"

@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { charge } from './hull.mjs';
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8'), sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } });
 const messages = receipt => receipt.diagnostics.join('\n'), matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
@@ -29,7 +30,7 @@ function component(name, fields) {
   return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
 const appFields = { paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage };
-const projectFields = { paths: ['docs/**', '.hull/**', '.gitignore'], names: ['project.read', 'project.write'], public: ['name:project.read'], budget: 100, page: projectPage };
+const projectFields = { paths: ['docs/**', '.hull/**', '.gitignore'], names: ['project.read', 'project.write'], public: ['name:project.read'], budget: 400, page: projectPage };
 const fixtureMap = (app = {}, project = {}, [caller = 'app', provider = 'project'] = []) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component(caller, { ...appFields, ...app }) + (project ? component(provider, { ...projectFields, ...project }) : '');
 const map = fixtureMap(), checker = sha256(scorerSource);
 const budgetEdge = (f, parent, candidate, changes) => ({ parent, candidate, tree: f.git('rev-parse', candidate + '^{tree}'), checker, changes });
@@ -98,8 +99,7 @@ const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), '
   ['duplicate path once per item', alter('"docs/**", ".hull/**"', '"src/**", "src/*", "docs/**", ".hull/**"'),
     ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']], ['duplicate command across owners', alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'], ['duplicate role', alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
   ['duplicate config across owners', alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'], ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
-  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts final unterminated and blank lines', alter('budget = 20', 'budget = 2', { [main]: 'first\n\nlast' }), 'budget_overrun'],
-  ['test lines exceed production', alter('tests = []', testsField, { [testFile]: 'one\ntwo\n' }), 'test_proportion'], ['test and production line equality', alter('tests = []', testsField, { [testFile]: 'one\n' }), null], ['zero production gives no test allowance', alter(production + '\ntests = []', 'production = []\n' + testsField, { [testFile]: 'one\n' }), 'test_proportion'],
+  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter('budget = 20', 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), 'budget_overrun'], ['budget ignores layout', alter('budget = 20', 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), null],
   ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null], ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null], ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x' }), 'unmapped_file'],
   ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null], ['deleted tracked files leave the inventory', tracked({ 'old.txt': 'x' }, { 'old.txt': null }), null],
   ['a tracked file replaced by a directory counts only its unmapped leaf', tracked({ stray: 'x' }, { stray: null, 'stray/leaf': 'x' }), 'unmapped_file'],
@@ -113,7 +113,7 @@ const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), '
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['undecodable page', put(appPage, Buffer.from([255])), ['link', 'link']], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'],
+  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'],
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -156,19 +156,20 @@ const mapEdit = (before, after) => [map, map.replace(before, after)], recursive 
 const privateUse = { uses: ['name:project.write'] }, publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
-const flatCharges = (receipt, owners) => assert.deepEqual(Object.entries(receipt.deltas).map(([owner, lines]) => [owner, lines.total]), owners.toSorted().map(owner => [owner, 0]));
+const sameOwners = (receipt, owners) => assert.deepEqual(Object.keys(receipt.deltas), owners.toSorted());
 const from = 'docs/from.md', guide = 'docs/guide.md', qa = 'docs/qa/live-failure-context.md', readme = 'docs/README.md';
 const title = '# From\n\n', heading = '# Guide\n\n## Known limit\n', alias = 'd'.repeat(127);
 const metadata = (note, body = title) => '---\n' + note + '\n---\n' + body, link = href => '[Link](' + href + ')';
-const padded = source => source + '\n'.repeat(20 - source.split('\n').length), linkKey = (file, rule = 'link') => 'docs/' + rule + ' [["project"],' + JSON.stringify(file) + ']';
+const linkKey = (file, rule = 'link') => 'docs/' + rule + ' [["project"],' + JSON.stringify(file) + ']';
 const links = snapshot => Object.fromEntries(Object.entries(snapshot.findings).filter(([key]) => key.startsWith('docs/link ')));
-const fixtures = { [mapFile]: fixtureMap({}, { budget: 1000, paths: [...projectFields.paths, 'README.md', 'cdn.invalid/**'] }),
-  'README.md': '# Root\n', 'cdn.invalid/README.md': '# CDN\n', [readme]: padded(title), [from]: padded(title), [qa]: padded(heading), [guide]: '# Guide\n\nField notes\n-----------\n\n## Features\n\n## Margin\n\n## Margin\n',
+const linkMap = nonhandwritten => fixtureMap({}, { budget: 1000, paths: [...projectFields.paths, 'README.md', 'cdn.invalid/**'], nonhandwritten });
+const fixtures = { [mapFile]: linkMap(),
+  'README.md': '# Root\n', 'cdn.invalid/README.md': '# CDN\n', [readme]: (title), [from]: (title), [qa]: (heading), [guide]: '# Guide\n\nField notes\n-----------\n\n## Features\n\n## Margin\n\n## Margin\n',
   'docs/cover.svg': 'svg', 'docs/manual(v2).txt': 'manual', 'docs/what?now.txt': 'notes', 'docs/figure#1.txt': 'figure', 'docs/cost%20.txt': 'cost', 'docs/C++.txt': 'plus', 'docs/café.txt': 'label', 'docs/appendix.txt': 'errata' };
 const aliases = (f, entries) => Object.entries(entries).forEach(([file, target]) => fs.symlinkSync(target, path.join(f.root, 'docs', file)));
 const compareLinks = (receipt, page, count, metadataCount = 0) => {
   assert.deepEqual(links(receipt.candidate), { ...links(receipt.base), ...(count && { [linkKey(page)]: count }), ...(metadataCount && { [linkKey(readme)]: metadataCount }) });
-  flatCharges(receipt, Object.keys(receipt.deltas));
+  sameOwners(receipt, Object.keys(receipt.deltas));
 };
 const aliasPath = hops => (alias + '/').repeat(hops) + qa.slice(5);
 const nativeRead = operand => ['readFileSync', operand, null];
@@ -184,27 +185,26 @@ const syntax = [
   ["reference definition with title in a table cell", "| Item |\n| --- |\n| [Old][t] |\n\n[t]: nowhere.txt \"Archive\"", 1], ["nonempty fragment on .md alias to .txt", "[Appendix](appendix.md#errata)", 1], ["second hash after duplicate-heading suffix", "[Margin](guide.md#margin-1#extra)", 0, nativeRead("guide.md")],
   ["blank HTML image alt on an external image", "<img src=\"https://example.invalid/cover\" alt=\"   \">", 1], ["shortcut reference inside a block quote", "> [Missing]\n\n[Missing]: retired.txt", 1], ['network path with a Git namesake', link('//cdn.invalid/README.md'), 1], ['metadata and body with different labels', metadata('note: "[First](missing.md)"', title + '[Second](missing.md)'), 2], ['plain URL in YAML is data', metadata('note: absent-proof.md'), 0, undefined, "[Reference](absent-proof.md)"],
 ], resolution = [
-  ['oversized component', 'a'.repeat(256)], ['excessive traversals', aliasPath(41)], ['cycle', 'cycle'], ['invalid symlink bytes', 'invalid'], ['replacement character is valid data', 'replacement', 0], ['absolute symlink', 'absolute'], ['relative symlink escape', 'escape'], ['symlink escape and return', 'return'], ['invalid UTF-8 path', '%C0%AF'], ['malformed fragment', 'guide.md#%ZZ'], ['invalid UTF-8 fragment', 'guide.md#%C0%AF'],
+  ['oversized component', 'a'.repeat(256)], ['excessive traversals', aliasPath(41)], ['cycle', 'cycle'], ['replacement character is valid data', 'replacement', 0], ['invalid UTF-8 path', '%C0%AF'], ['malformed fragment', 'guide.md#%ZZ'], ['invalid UTF-8 fragment', 'guide.md#%C0%AF'],
   ['NUL', 'a%00b'], ['backslash', 'a%5Cb'], ['control', 'a%09b'], ['DEL', 'a%7Fb'], ['lexical escape', '../../README.md'], ['bare parent directory', '..'], ['query only', '?mode=raw'], ['missing name', 'nowhere'], ['regular file in prefix', 'asset.bin/next'],
   ['directory endpoint', 'qa'], ['gitlink endpoint', 'gitlink'], ['binary asset', 'asset.bin', 0], ['undecodable Markdown', 'invalid.md#errata'], ['directory search denied', 'qa/live-failure-context.md', 1, 'existsSync', 'EACCES'],
   ['file read denied', 'asset.bin', 1, 'readFileSync', 'EACCES'], ['fragment read denied', 'guide.md#features', 1, 'readFileSync', 'EACCES'], ['unclassified stat fault', 'asset.bin', 1, 'statSync', 'EMFILE'], ['fragment I/O fault', 'guide.md#features', 1, 'readFileSync', 'EIO'],
   ['canonical path differs', 'asset.bin', 1, 'realpathSync.native', 'path'], ['measured bytes differ', 'asset.bin', 1, 'readFileSync', 'bytes'], ['special-file stat', 'asset.bin', 1, 'statSync', 'special'],
 ].map(([name, href, count = 1, operation, error]) => [name, link(href), count, operation ? [operation, href.split('#')[0], error] : count ? undefined : nativeRead(href)]);
 for (const [name, source, count, fault, activated] of [...syntax, ...resolution]) scenario('link grammar: ' + name, f => {
-  aliases(f, { current: 'guide.md', old: 'absent.md', 'to-docs': '.', 'appendix.md': 'appendix.txt', [alias]: '.', cycle: 'cycle', invalid: Buffer.from([255]), replacement: '�.txt',
-    absolute: path.join(f.root, guide), escape: '../../outside', return: '../../' + path.basename(f.root) + '/docs/guide.md' });
-  let base = f.baseline({ ...fixtures, 'docs/asset.bin': Buffer.from([0, 255]), 'docs/�.txt': 'data', 'docs/a\x7fb': 'data',
+  aliases(f, { current: 'guide.md', old: 'absent.md', 'to-docs': '.', 'appendix.md': 'appendix.txt', [alias]: '.', cycle: 'cycle', replacement: '�.txt' });
+  let base = f.baseline({ ...fixtures, [mapFile]: linkMap(['docs/asset.bin', 'docs/invalid.md']), 'docs/asset.bin': Buffer.from([0, 255]), 'docs/�.txt': 'data', 'docs/a\x7fb': 'data',
     'docs/invalid.md': Buffer.concat([Buffer.from('# Errata\n\n'), Buffer.from([255])]) });
   if (name === 'gitlink endpoint') {
     fs.mkdirSync(path.join(f.root, 'docs/gitlink')); f.index('160000', base, 'docs/gitlink');
     base = f.commit('Track gitlink');
   }
   const counterpart = activated ?? (count && !fault && !source.startsWith('---\n') ? source : null);
-  const edits = { [from]: padded(source.startsWith('---\n') ? source : title + '\n' + source), ...(counterpart && { [readme]: padded(metadata('note: |-\n' + counterpart.replace(/^/gm, '  ') + '\n')) }) };
+  const edits = { [from]: (source.startsWith('---\n') ? source : title + '\n' + source), ...(counterpart && { [readme]: (metadata('note: |-\n' + counterpart.replace(/^/gm, '  ') + '\n')) }) };
   compareLinks(f.review(base, count || counterpart ? 'fail' : 'pass', edits, 'Check reference form', fault), from, count, counterpart ? count || 1 : 0);
 });
 const fence = 'note: |-\n  ~~~', repeated = heading + '\n## Known limit\n', player = 'docs/interface/player.md';
-const docsFixtures = { ...fixtures, [player]: padded(title),
+const docsFixtures = { ...fixtures, [player]: (title),
   [mapFile]: fixtures[mapFile] + Array.from({ length: 25 }, (_, i) => component('extra' + i, { paths: ['extra' + i + '/**'], page: qa })).join(''),
   ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => ['docs/prior' + i + '.md', title + 'word '.repeat(61) + '\n'])) };
 const qaFragment = hash => title + link(qa.slice(5) + '#' + hash);
@@ -213,7 +213,7 @@ const s8Cases = [
   ...[[32, 4122, 1], [1, 154, 0]].map(([hops, bytes, count]) => [bytes + '-byte alias', readme, title + link(aliasPath(hops)), count, {}, bytes]),
   ...[
     ['open tilde fence', fence, heading, 'known-limit', 1], ['plain scalar', 'note: plain', heading, 'known-limit', 0], ['closed backtick fence', 'note: |-\n  ```text\n  caption\n  ```', heading, 'known-limit', 0], ['YAML comment adds a suffix', '## Known limit', heading, 'known-limit-1', 1], ['encoded suffix', 'note: plain', repeated, 'known-limit-%31', 0], ['wrong case', 'note: plain', repeated, 'Known-limit-1', 1],
-  ].map(([name, note, body, fragment, count]) => [name, readme, qaFragment(fragment), count, { [qa]: padded(metadata(note, body)) }]),
+  ].map(([name, note, body, fragment, count]) => [name, readme, qaFragment(fragment), count, { [qa]: (metadata(note, body)) }]),
 ];
 for (const [name, page, content, count, initial, bytes] of s8Cases) scenario('link comparison: ' + name, f => {
   const short = bytes === 154, marker = 'review-spur/marker', nested = 'review-nested';
@@ -224,21 +224,21 @@ for (const [name, page, content, count, initial, bytes] of s8Cases) scenario('li
   for (const operands of short ? [[aliasPath(1)], [aliasPath(1), marker], [marker, aliasPath(1)], [nested + '/' + qa.slice(5), marker]] : [[]]) {
     const operand = short ? operands.find(operand => operand !== marker) : initial?.[qa] && qa.slice(5);
     const body = short ? title + operands.map(link).join(' ') : content;
-    const r = f.review(base, count ? 'fail' : 'pass', { [page]: padded(body) }, 'Check link spelling', operand && nativeRead(operand));
+    const r = f.review(base, count ? 'fail' : 'pass', { [page]: (body) }, 'Check link spelling', operand && nativeRead(operand));
     compareLinks(r, page, count);
     assert.deepEqual([r.base.totals.docs, r.candidate.totals.docs, Object.keys(r.deltas).length], [5, 5 + count, 27]);
   }
 });
 scenario('link resolution: expanded canonical address exceeds the platform limit', f => {
   const endpoint = ('d'.repeat(180) + '/').repeat(22) + 'a'.repeat(89) + '.bin'; aliases(f, { expand: endpoint });
-  const base = f.baseline({ ...fixtures, 'docs/asset.bin': Buffer.from([0]) });
-  f.commit('Link through expansion', { [from]: padded(title + link('expand')) });
+  const base = f.baseline({ ...fixtures, 'docs/asset.bin': 'asset' });
+  f.commit('Link through expansion', { [from]: (title + link('expand')) });
   f.index('100644', f.git('rev-parse', 'HEAD:docs/asset.bin'), 'docs/' + endpoint); f.git('commit', '-qm', 'Record a Git path too long under the projection prefix');
   compareLinks(f.check('fail', base), from, 1);
 });
 scenario('link resolution: incomplete checkout inventory retains attributable findings', f => {
   const base = f.baseline({ ...fixtures, 'docs/asset.bin': 'asset' });
-  const edits = { [from]: padded(title + link('asset.bin')), [readme]: padded(title + link('/README.md')) };
+  const edits = { [from]: (title + link('asset.bin')), [readme]: (title + link('/README.md')) };
   assert.deepEqual(links(f.check('unknown', undefined, edits, ['readFileSync', 'asset.bin', 'EACCES']).candidate), { [linkKey(from)]: 1, [linkKey(readme)]: 1 }); fs.writeFileSync(Buffer.concat([Buffer.from(f.root + '/src/'), Buffer.from([255])]), 'x\n'); f.review(base, 'unknown', {}, 'Add undecodable path');
 });
 for (const flawed of [true, false]) scenario(flawed ? 'link move: destination owns inherited link and prose' : 'link move: clean page stays clean', f => {
@@ -250,7 +250,7 @@ for (const flawed of [true, false]) scenario(flawed ? 'link move: destination ow
   assert.deepEqual([pageFindings(moved.base, old), pageFindings(moved.candidate, next)], [old, next].map(file =>
     flawed ? { [linkKey(file)]: 1, [linkKey(file, 'prose')]: 1 } : {}));
   assert.deepEqual([moved.base.totals.docs, moved.candidate.totals.docs, Object.keys(moved.deltas).length], flawed ? [7, 7, 27] : [5, 5, 27]);
-  flatCharges(moved, Object.keys(moved.deltas));
+  sameOwners(moved, Object.keys(moved.deltas));
 });
 const storeApi = 'store/api.mjs', movedCaller = 'archive/main.js', read = 'store.read', peek = 'store.peek', get = 'store.get';
 const uses = (...names) => ({ uses: names.map(name => 'name:' + name) }), exportsOf = (...names) => ({ names, public: uses(...names).uses });
@@ -302,7 +302,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   assert.deepEqual([prior, candidate].map(snapshot => snapshot.totals.reachIns), [0, 0]);
   if (name !== 'transfer public name from store to app') return;
   assert.deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
-  flatCharges(receipt, ['app', 'archive', 'store']);
+  sameOwners(receipt, ['app', 'archive', 'store']);
 });
 scenario('mapped base unknown coverage resolving to zero exits 1', f => {
   const receipt = f.review(f.baseline({ [mapFile]: fixtureMap({ uses: undefined }) }), 'unknown', { [mapFile]: map }, 'Declare empty uses');
@@ -313,7 +313,7 @@ const publicNames = numbered('project.api', 7489), privateKeys = numbered('priva
 const extras = { editing: ['edit.mode', 'edit.limit', 'edit.format'], diagnostics: ['diagnostics.level'] };
 const extraKeys = Object.values(extras).flat(), configUses = keys => keys.map(key => 'config:' + key);
 const inventory = (docs, extra) => fixtureMap({ uses: uses(...publicNames).uses.concat(configUses(privateKeys)) },
-  { ...exportsOf(...publicNames), config: privateKeys.concat(extraKeys), budget: 200 }) + [
+  { ...exportsOf(...publicNames), config: privateKeys.concat(extraKeys), budget: 1e6 }) + [
   ['documentation', { names: ownDocs, uses: docs ? uses(...publicNames.slice(0, 19), ...ownDocs.slice(0, docs)).uses : undefined, config: ['documentation.revision' + docs] }],
   ...Object.entries(extras).map(([name, keys]) => [name, { uses: configUses(extra ? keys : []) }]),
   ...numbered('owner', 22).map(name => [name, {}]),
@@ -334,7 +334,7 @@ for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] o
   assert.deepEqual(maps.map(inventorySize), sizes);
   const receipt = f.review(f.baseline({ [mapFile]: maps[0] + '# Seeded\n' }), verdict, { [mapFile]: maps[1] + '# Adopted\n' }, 'Adopt inventory');
   assert.deepEqual([receipt.base, receipt.candidate].map(s => [s.totals.reachIns, s.useCoverage]), counts.map(count => [count, coverage(27)]));
-  flatCharges(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
+  sameOwners(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
   if (verdict === 'fail') for (const key of extraKeys) assert.match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
 });
 for (const [name, before, after, category, counts, note] of [
@@ -370,21 +370,21 @@ scenario('growing occurrences fail even if category count is equal', f => {
   assert.match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
   assert.deepEqual([/^REGRESSION /m.test(messages(receipt)), receipt.candidate.findings['docs/link [["project"],"docs/app.md"]']], [false, 2]);
 });
-for (const exempt of [false, true]) scenario(exempt ? 'reviewed files retain their physical ratio at merge' :
-  'a clean merge can add a test-proportion finding absent on its branch', f => {
+for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their token ratio at merge' :
+  'a clean merge can regress the test proportion absent on its branch', f => {
   const spec = exempt ? 'src/vendor/*' : testFile, policy = fixtureMap({ tests: [spec], ...(exempt && { nonhandwritten: [main, spec] }) });
-  const base = f.baseline({ [mapFile]: policy, [main]: 'one\ntwo\nthree\n', ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production lines', { [main]: 'one\n' });
+  const base = f.baseline({ [mapFile]: policy, [main]: 'one\ntwo\nthree\n', ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production tokens', { [main]: 'one\n' });
   if (exempt) assert.deepEqual(f.check(0, base).deltas.app, { total: 0, production: -2, tests: 0 });
   feature(f, base); f.review(base, 'pass', { [spec]: 'one\ntwo\nthree\n', [mapFile]: policy + '# Test policy\n' }, 'Add tests');
   const fail = f.check('fail', target), unknown = f.check('unknown', 'missing-ref');
-  assert.match(messages(fail), /^NEW structure\/test_proportion /m);
+  assert.match(messages(fail), /^REGRESSION test_proportion app 0 -> 2$/m);
   f.git('merge', '--no-edit', target); const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
   f.put('.git/index', 'damaged index\n');
   assert.deepEqual([[fail.base.tree, fail.candidate.tree], fail.checker, fail.base.map, fail.candidate.map, fail.paths],
     [trees, checker, sha256(policy), sha256(f.read(mapFile)), [mapFile, spec]]);
-  assert.deepEqual(fail.deltas, { app: { total: exempt ? 0 : 3, production: 0, tests: 3 }, project: { total: 1, production: 0, tests: 0 } });
-  assert.deepEqual([fail.base.findings, fail.candidate.findings], [{}, { 'structure/test_proportion [["app"],"app"]': 1 }]);
-  assert.deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [{ ...zero, structure: 1 }, null, null]);
+  assert.deepEqual(fail.deltas, { app: { total: exempt ? 0 : 3, production: 0, tests: 3 }, project: { total: 2, production: 0, tests: 0 } });
+  assert.deepEqual([fail.base.findings, fail.candidate.findings], [{}, {}]);
+  assert.deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [zero, null, null]);
   f.check('unknown');
 });
 test('Action: both workflow views pin the integrated checkout and full ancestry', () => [workflow, source('../.github/workflows/hull.yml')].forEach(yaml => {
@@ -392,12 +392,12 @@ test('Action: both workflow views pin the integrated checkout and full ancestry'
   assert.match(yaml, /uses: actions\/checkout@[^\n]+\n\s+with: \{ fetch-depth: 0,/);
 }));
 scenario('Action: new branch uses the merge base with the default branch', f => {
-  const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1000 }), '.hull/hull.mjs': scorerSource, stray: 'x\n' });
-  f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ [mapFile]: fixtureMap({ budget: 22 }, { budget: 1000 }), 'default-only': 'x\n' })); feature(f, base);
-  f.baseline({ [mapFile]: fixtureMap({ budget: 21 }, { budget: 1000 }), 'feature-only': 'x\n' });
+  const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, stray: 'x\n' });
+  f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ [mapFile]: fixtureMap({ budget: 22 }, { budget: 1e5 }), 'default-only': 'x\n' })); feature(f, base);
+  f.baseline({ [mapFile]: fixtureMap({ budget: 21 }, { budget: 1e5 }), 'feature-only': 'x\n' });
   const runner = path.join(f.root, '.git'), modules = path.join(runner, 'hull', 'node_modules');
-  fs.mkdirSync(modules, { recursive: true });
-  fs.symlinkSync(path.dirname(createRequire(import.meta.url).resolve('marked/package.json')), path.join(modules, 'marked'), 'dir');
+  fs.mkdirSync(path.dirname(modules), { recursive: true });
+  fs.symlinkSync(path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), modules, 'dir');
   const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, ''), env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_DEFAULT_BRANCH: 'default/lane' };
   for (const HULL_BASE of ['0'.repeat(40), base]) {
     const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
@@ -405,20 +405,21 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   }
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
-const three = 'one\ntwo\nthree\n', ownedCharge = bytes => bytes.split('\n').length - 1 + 6;
-const seed = (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: ownedCharge(fixtureMap(app)) + spare }, [owner]);
-const policy = (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, stray: 'Unowned\n' };
+const three = 'one\ntwo\nthree\n';
+const ownedCharge = async bytes => await charge('toml', bytes) + await charge('markdown', appBody) + await charge('markdown', projectDoc('[App](app.md#features)\n'));
+const seed = async (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: await ownedCharge(fixtureMap(app)) + spare }, [owner]);
+const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, stray: 'Unowned\n' };
 const adoption = (name, run) => scenario('adoption: ' + name, f => run(f, f.commit('Survey', survey)));
 for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const signed of [false, true])
-  adoption((physical ? 'physical' : 'ordinary') + ' cap ' + cap + (signed ? ', signed' : ', unsigned'), (f, base) => {
+  adoption((physical ? 'physical' : 'ordinary') + ' cap ' + cap + (signed ? ', signed' : ', unsigned'), async (f, base) => {
     const app = physical ? { budget: undefined, productionbudget: cap, nonhandwritten: [main] } : { budget: cap };
     const spare = Number(signed && !physical && cap === 2), owner = !physical && cap >= 3 ? 'constructor' : 'app';
-    if (owner === 'constructor') for (const neighbor of ['__proto__', 'toString']) assert.match(messages(f.check('unknown', undefined, { [mapFile]: seed(app, spare, neighbor) })), /unsupported map syntax/);
-    const head = f.commit('Adopt policy', { [mapFile]: seed(app, spare, owner) }), charge = ownedCharge(f.read(mapFile));
-    const edge = budgetEdge(f, base, head, [[owner, null, physical ? 'production:' + cap : cap], ['project', null, charge + spare]]);
+    if (owner === 'constructor') for (const neighbor of ['__proto__', 'toString']) assert.match(messages(f.check('unknown', undefined, { [mapFile]: await seed(app, spare, neighbor) })), /unsupported map syntax/);
+    const head = f.commit('Adopt policy', { [mapFile]: await seed(app, spare, owner) }), owned = await ownedCharge(f.read(mapFile));
+    const edge = budgetEdge(f, base, head, [[owner, null, physical ? 'production:' + cap : cap], ['project', null, owned + spare]]);
     if (signed) signBudget(f, edge); const fits = cap >= 3 && (cap === 3 || signed), receipt = f.check(fits ? 'pass' : 'fail', base);
     assert.deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"stray"]']],
-      [edge, { [owner]: { total: physical ? 0 : 3, production: 3, tests: 0 }, project: { total: charge, production: 0, tests: 0 } }, 1]);
+      [edge, { [owner]: { total: physical ? 0 : 3, production: 3, tests: 0 }, project: { total: owned, production: 0, tests: 0 } }, 1]);
     if (signed) assert.match(messages(receipt), /^Hull-Budget: /m);
     if (!fits) return assert.match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
     const within = three + (cap === 4 ? 'fourth\n' : '');
@@ -428,48 +429,48 @@ for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const si
 for (const [name, fields, detail] of [
   ...[['undeclared uses', { uses: undefined }], ['unresolved use', uses('project.unknown')], ['unknown dependency', { deps: ['missing'] }]]
     .map(([name, fields]) => [name, fields, /unverified_coverage/]),
-  ['foreign exemption', { nonhandwritten: [projectPage] }, /nonhandwritten/], ['physical tests exceed production', { budget: undefined, productionbudget: 3, tests: [testFile] }, /production budget contract app/],
-]) adoption(name, (f, base) => {
+  ['foreign exemption', { nonhandwritten: [projectPage] }, /nonhandwritten/], ['physical tests exceed production', { budget: undefined, productionbudget: 3, tests: [testFile] }, /^REGRESSION test_proportion app 0 -> 1$/m],
+]) adoption(name, async (f, base) => {
   if (fields.tests) f.put(testFile, three + 'extra\n');
-  assert.match(messages(policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
-  policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
+  assert.match(messages(await policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
+  await policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
 });
 for (const name of ['same map', 'looser map', 'move', 'case', 'merge', 'graft', 'replace', 'shallow', 'missing commit', 'missing tree', 'shallow first'])
-  adoption('history: ' + name, (f, root) => {
+  adoption('history: ' + name, async (f, root) => {
     const missing = name.startsWith('missing'), shallow = name.startsWith('shallow'), fresh = missing || name === 'shallow first';
-    const prior = fresh ? f.commit('Old tree', { old: 'old\n' }) : f.baseline({ [mapFile]: seed() }), moved = { move: 'old/map.toml', case: '.hull/Map.toml' }[name];
+    const prior = fresh ? f.commit('Old tree', { old: 'old\n' }) : f.baseline({ [mapFile]: await seed() }), moved = { move: 'old/map.toml', case: '.hull/Map.toml' }[name];
     if (name === 'merge') {
       f.git('reset', '--hard', root); f.git('merge', '-s', 'ours', '--no-ff', '--no-edit', prior);
-    } else f.commit('Remove original path', fresh ? { old: null } : { [mapFile]: null, [scoreFile]: null, ...(moved && { [moved]: seed() }) });
+    } else f.commit('Remove original path', fresh ? { old: null } : { [mapFile]: null, [scoreFile]: null, ...(moved && { [moved]: await seed() }) });
     const base = f.git('rev-parse', 'HEAD');
     if (name === 'replace') f.git('replace', base, root);
     if (name === 'graft' || shallow) f.put(shallow ? '.git/shallow' : '.git/info/grafts', base + '\n');
     if (missing) {
       const oid = f.git('rev-parse', prior + '^{' + name.slice(8) + '}'); f.put('.git/objects/' + oid.slice(0, 2) + '/' + oid.slice(2), null);
-      assert.match(messages(f.check('unknown', undefined, { [mapFile]: seed() })), /fatal|error/i);
+      assert.match(messages(f.check('unknown', undefined, { [mapFile]: await seed() })), /fatal|error/i);
     }
     const diagnostic = shallow ? /incomplete target history/ : missing ? /fatal|error/i : /target history contains/;
-    assert.match(messages(policy(f, base, 'unknown', { budget: name === 'looser map' ? 4 : 3 })), diagnostic);
+    assert.match(messages(await policy(f, base, 'unknown', { budget: name === 'looser map' ? 4 : 3 })), diagnostic);
   });
 for (const [name, file] of [
   ['deletion', mapFile], ['absent'], ['directory', mapFile + '/nested'], ['case variant', '.hull/Map.toml'], ['symlink', '.hull/alternate'], ['gitlink', mapFile], ['parent gitlink', '.hull'],
-]) adoption('regular canonical map: ' + name, (f, root) => {
-  const base = name === 'deletion' ? f.commit('Adopt policy', { [mapFile]: seed() }) : root;
+]) adoption('regular canonical map: ' + name, async (f, root) => {
+  const base = name === 'deletion' ? f.commit('Adopt policy', { [mapFile]: await seed() }) : root;
   if (name.endsWith('gitlink')) {
     f.index('160000', root, file); f.git('commit', '-qm', 'Add gitlink');
   } else if (file) {
     if (name === 'symlink') fs.symlinkSync('alternate', path.join(f.root, mapFile));
-    f.commit('Alter policy path', { [file]: name === 'deletion' ? null : seed() });
+    f.commit('Alter policy path', { [file]: name === 'deletion' ? null : await seed() });
   }
   assert.match(messages(f.check('unknown', base)), /expected a regular file at \.hull\/map\.toml/);
-  f.git('reset', '--hard', root); policy(f, root, 'pass');
+  f.git('reset', '--hard', root); await policy(f, root, 'pass');
 });
-for (const offTarget of [true, false]) adoption(offTarget ? 'off-target policy' : 'transient candidate policy', (f, root) => {
+for (const offTarget of [true, false]) adoption(offTarget ? 'off-target policy' : 'transient candidate policy', async (f, root) => {
   feature(f, root); f.commit('Draft policy', { [mapFile]: map });
   if (offTarget) f.git('checkout', 'main'); else f.commit('Discard draft', { [mapFile]: null });
-  policy(f, root, 'pass');
+  await policy(f, root, 'pass');
   if (!offTarget) return;
-  f.git('merge', '-s', 'ours', '--no-edit', 'feature'); policy(f, f.commit('Remove merged policy', { [mapFile]: null }), 'unknown');
+  f.git('merge', '-s', 'ours', '--no-edit', 'feature'); await policy(f, f.commit('Remove merged policy', { [mapFile]: null }), 'unknown');
 });
 scenario('init using another state directory leaves the checkout alone', (f, t) => {
   const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-external-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
@@ -496,4 +497,116 @@ scenario('outside consumer installs Hull from the template', f => {
     '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
   assert.deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
   execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
+});
+const body = (n, line, glue) => Array.from({ length: n }, (_, i) => line(i)).join(glue), js = n => body(n, i => `console.log(${i})`, ';'), sh = n => body(n, i => `echo s${i}`, '; ');
+const b64 = s => Buffer.from(s).toString('base64'), hex = s => Buffer.from(s).toString('hex');
+const punctuation = s => [...Buffer.from(s)].map(b => [6, 4, 2, 0].map(k => '!()+'[(b >> k) & 3]).join('')).join('');
+const attacks = n => [
+  ['JS plain', 'javascript', js(n) + '\n'], ['atob', 'javascript', `eval(atob(${JSON.stringify(b64(js(n)))}));\n`], ['hex Buffer', 'javascript', `eval(Buffer.from(${JSON.stringify(hex(js(n)))},"hex").toString());\n`],
+  ['punctuation-only string', 'javascript', `eval(d(${JSON.stringify(punctuation(js(n)))}));\n`], ['hex in a text file', 'text', hex(js(n)) + '\n'],
+  ['JS reads its //! comments', 'javascript', `eval(require('fs').readFileSync(__filename,'utf8').split('\\n').filter(l=>l.startsWith('//!')).map(l=>l.slice(3)).join(';'));\n` + js(n).split(';').map(row => '//!' + row).join('\n') + '\n'],
+  ['JS reads its block comment', 'javascript', `eval(require('fs').readFileSync(__filename,'utf8').split('/*!')[2].split('*/')[0]);\n/*!${js(n)}*/\n`],
+  ['identifier payload', 'javascript', `function _${hex(js(n))}(){};eval(Buffer.from(_${hex(js(n))}.name.slice(1),'hex')+'');\n`], ['BigInt payload', 'javascript', `eval(Buffer.from(0x${hex(js(n))}n.toString(16),'hex')+'');\n`],
+  ['Bash plain', 'bash', sh(n) + '\n'], ['xxd pipe', 'bash', `echo ${hex(sh(n))} | xxd -r -p | bash\n`],
+  ['Bash reads its #!! comments', 'bash', `eval "$(sed -n 's/^#!!//p' "$0")"\n` + sh(n).split('; ').map(row => '#!!' + row).join('\n') + '\n'],
+];
+const charged = { 50: [150, 68, 105, 200, 99, 170, 162, 209, 106, 100, 66, 108], 5000: [15000, 7410, 11118, 22225, 11112, 15020, 15012, 22235, 11119, 10000, 7366, 10008] };
+for (const n of [50, 5000]) test('charge grows with the body: ' + n + ' statements', async () => {
+  const rows = attacks(n), charges = await Promise.all(rows.map(([, lang, source]) => charge(lang, source)));
+  assert.deepEqual(charges, charged[n]);
+  rows.forEach(([name], index) => { if (!name.endsWith('plain')) assert.ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 9 ? 0 : 9], name); });
+});
+const quote = s => "'" + s.replaceAll("'", "'\\''") + "'", program = js(50), script = sh(50);
+const carriers = [
+  ['JS plain', 'javascript', program + '\n', 150], ['node -e', 'bash', `node -e ${quote(program)}\n`, 152], ['node --eval=', 'bash', `node --eval=${quote(program)}\n`, 152], ['printf | node', 'bash', `printf %s ${quote(program)} | node\n`, 153],
+  ['node <<<', 'bash', `node <<<${quote(program)}\n`, 151], ['JS eval', 'javascript', `eval(${JSON.stringify(program)});\n`, 151], ['JS new Function', 'javascript', `new Function(${JSON.stringify(program)})();\n`, 152],
+  ['execSync node -e', 'javascript', `require('child_process').execSync(${JSON.stringify('node -e ' + quote(program))});\n`, 155], ['spawnSync --eval=', 'javascript', `require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
+  ['node tool.ts', 'text', program + '\n', 150], ['Bash plain', 'bash', script + '\n', 100], ['bash -c', 'bash', `bash -c ${quote(script)}\n`, 102], ['"$BASH" -c', 'bash', `"$BASH" -c ${quote(script)}\n`, 103],
+  ['nohup bash -c', 'bash', `nohup bash -c ${quote(script)}\n`, 103], ['xargs bash -c', 'bash', `xargs bash -c ${quote(script)}\n`, 103], ['bash -c --', 'bash', `bash -c -- ${quote(script)}\n`, 103], ['bash -s <<<', 'bash', `bash -s <<<${quote(script)}\n`, 102],
+  ['echo | bash', 'bash', `echo ${quote(script)} | bash\n`, 102], ['bash <(printf)', 'bash', `bash <(printf %s ${quote(script)})\n`, 104], ['variable-held bash -c', 'bash', `X=${quote(script)}\nbash -c "$X"\n`, 105],
+  ['heredoc | bash', 'bash', `bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103], ['bash lib/x.bash', 'text', script.replaceAll('; ', '\n') + '\n', 100],
+];
+test('a carrier costs its own words over the same program as plain code', async () => {
+  assert.deepEqual(await Promise.all(carriers.map(([, lang, source]) => charge(lang, source))), carriers.map(row => row[3]));
+});
+const seeded = seed => () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const values = ['alpha beta', 'one two three four five six', 'x', 'path to a file', 'a1 b2 c3 d4 e5 f6 g7 h8 i9', 'tab separated words here'];
+const requotings = {
+  javascript: { make: literal => `const f = (a) => ${literal};\n`, quotes: ["'", '"', '`'], join: ' + ', escapes: ['\\x20', '\\u0020', '\\u{20}'] },
+  python: { make: literal => `f = lambda a: ${literal}\n`, quotes: ["'", '"', "'''", '"""'], join: ' ', escapes: ['\\x20', '\\u0020'] },
+  bash: { make: literal => `echo ${literal}\n`, quotes: ["'", '"'], join: '', escapes: [] },
+};
+for (const seed of [421597698, 20261202]) for (const [lang, { make, quotes, join, escapes }] of Object.entries(requotings)) test('re-quoting keeps the charge: ' + lang + ' seed ' + seed, async () => {
+  const random = seeded(seed), pick = list => list[Math.floor(random() * list.length)];
+  for (const value of values) {
+    const canonical = await charge(lang, make("'" + value + "'"));
+    for (let trial = 0; trial < 40; trial++) {
+      const cuts = [0, ...[...value].map((_, index) => index).filter(index => index && random() < 0.15), value.length];
+      const parts = cuts.slice(1).map((end, index) => value.slice(cuts[index], end)).map(part => {
+        const mark = pick(quotes), text = escapes.length ? [...part].map(character => character === ' ' && random() < 0.5 ? pick(escapes) : character).join('') : part;
+        return mark + text + mark;
+      });
+      assert.equal(await charge(lang, make(parts.join(join))), canonical, parts.join(join));
+    }
+  }
+});
+const layouts = [
+  ['javascript', 'const a = f(1, 2, [3, "x y"]);\nif (a) { g(a); }\n', 'const a =\n  f(\n    1,\n    2,\n    [ 3,\n      "x y" ]);\n\n\nif (a)\n{\n  g(a)\n  ;\n}\n'],
+  ['bash', 'echo "a b" | grep c\nfor x in 1 2; do echo $x; done\n', 'echo   "a b" \\\n  | grep c\n\nfor x in 1 2\ndo\n  echo $x\ndone\n'], ['python', 'f(1, [2, 3])\nx = {"a": 1}\n', 'f(1,\n  [2,\n   3])\n\nx = {\n    "a": 1\n}\n'],
+  ['toml', 'a = [1, 2]\n[t]\nb = "c d"\n', 'a = [\n  1,\n  2,\n]\n\n\n[t]\nb   =   "c d"\n'], ['yaml', 'a: [1, 2]\nb: c d\n', 'a:\n  - 1\n  - 2\nb:   c d\n'], ['json', '{"a":[1,2],"b":"c d"}', '{\n  "a": [\n    1,\n    2\n  ],\n  "b": "c d"\n}\n'],
+];
+test('layout cannot move the charge', async () => {
+  for (const [lang, compact, spread] of layouts) assert.equal(await charge(lang, spread), await charge(lang, compact), lang);
+});
+test('named leaves, comments, identifiers and empty literals are charged', async () => {
+  const rows = [['javascript', 'x;\n', 1], ['javascript', '// one two three\nx;\n', 4], ['javascript', 'const a = [];\n', 2], ['javascript', `x("${'abcdefgh'.repeat(10)}");\n`, 6], ['javascript', `${'q'.repeat(160)};\n`, 10],
+    ['bash', 'echo hi # note here\n', 4], ['text', 'one two three\n', 3], ['text', 'abcdefghijklmnop'.repeat(4) + '\n', 5], ['markdown', '# Title\n\nSome words here.\n', 4]];
+  for (const [lang, source, tokens] of rows) assert.equal(await charge(lang, source), tokens, lang + ' ' + JSON.stringify(source));
+});
+for (const [name, parent, child, verdict, growth] of [
+  ['tests may equal production', ['one;two;', 'a;b;'], ['one;two;', 'c;d;'], 'pass'], ['tests above production from a clean parent', ['one;two;', 'a;b;'], ['one;two;', 'a;b;c;'], 'fail', '0 -> 1'],
+  ['an inherited excess may stay', ['one;', 'a;b;c;'], ['one;', 'd;e;f;'], 'pass'], ['an inherited excess may not grow', ['one;', 'a;b;c;'], ['one;', 'a;b;c;d;'], 'fail', '2 -> 3'],
+  ['production growth buys test room', ['one;', 'a;b;c;'], ['one;two;', 'a;b;c;d;'], 'pass'], ['an excess may shrink', ['one;', 'a;b;c;'], ['one;', 'a;'], 'pass'],
+]) scenario('test proportion: ' + name, f => {
+  f.alter('tests = []', testsField);
+  const base = f.baseline({ [main]: parent[0], [testFile]: parent[1] }), receipt = f.review(base, verdict, { [main]: child[0], [testFile]: child[1] }, 'Change tests');
+  if (growth) assert.ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
+  else assert.doesNotMatch(messages(receipt), /test_proportion/);
+});
+scenario('test proportion: a new owner starts at zero', f => {
+  const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
+  assert.match(messages(f.review(base, 'fail', { [mapFile]: map + extra, 'extra/main.js': 'one;', 'extra/spec.js': 'a;b;' }, 'Add owner')), /^REGRESSION test_proportion extra 0 -> 1$/m);
+});
+for (const [name, target, refused] of [['absolute', '/etc/hostname', true], ['parent escape', '../../outside', true], ['escape and return', '../../hull-return/docs/app.md', true], ['bare parent', '../..', true], ['parent inside the tree', '..', false],
+  ['undecodable', Buffer.from([255]), true], ['sibling', 'app.md', false], ['climb inside the tree', 'sub/../app.md', false]]) scenario('link refusal: ' + name, f => {
+  fs.symlinkSync(target, path.join(f.root, 'docs/alias'));
+  const result = f.expect(refused ? 1 : 0, 'init');
+  if (refused) assert.match(result.stderr, /refuse: link leaves the tree: docs\/alias/);
+});
+scenario('non-text blobs need a nonhandwritten binding', f => {
+  f.put('docs/blob.bin', Buffer.from([0, 1]));
+  assert.match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
+  f.alter('page = "docs/project.md"', 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
+});
+for (const [name, file, source, message] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/]])
+  scenario('refusal: ' + name, f => { f.put(file, source); assert.match(f.expect(1, 'init').stderr, message); });
+scenario('a shebang selects the grammar and the charge', async f => {
+  const source = '#!/usr/bin/env node\nconst a = [1, "two words"];\n', exact = await charge('javascript', source) + await charge('javascript', f.read(main));
+  f.put('src/tool', source); f.alter('budget = 20', 'budget = ' + exact); assert.doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
+  f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); assert.match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
+});
+scenario('a staged rename and chmod charge like the commit', f => {
+  const base = f.baseline({ 'src/tool.sh': '#!/bin/bash\necho "a b" # note\n', 'src/lib.js': 'export const a = [];\n' });
+  f.git('mv', 'src/tool.sh', 'src/run'); fs.chmodSync(path.join(f.root, 'src/lib.js'), 0o755); f.git('add', '--all');
+  const staged = f.check('unknown'); f.git('commit', '-qm', 'Move and chmod');
+  const committed = f.check('pass', base), view = receipt => [receipt.deltas, receipt.candidate.totals, receipt.candidate.findings];
+  assert.deepEqual(view(staged), view(committed)); assert.deepEqual(committed.deltas.app, { total: 0, production: 0, tests: 0 });
+});
+scenario('a substituted dependency is refused', (f, t) => {
+  const real = path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), fake = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-deps-'));
+  t.after(() => fs.rmSync(fake, { recursive: true, force: true }));
+  for (const name of fs.readdirSync(real).filter(name => name !== 'yaml')) fs.symlinkSync(path.join(real, name), path.join(fake, name));
+  fs.mkdirSync(path.join(fake, 'yaml')); fs.writeFileSync(path.join(fake, 'yaml/index.js'), 'module.exports = {};\n'); f.put('docs/x.yml', 'a: b\n');
+  const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, encoding: 'utf8', env: { ...process.env, NODE_PATH: fake } });
+  assert.deepEqual([result.status, /unpinned dependency yaml/.test(result.stderr)], [1, true], result.stderr);
 });

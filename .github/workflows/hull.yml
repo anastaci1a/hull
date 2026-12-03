@@ -19,7 +19,7 @@ jobs:
           base="$HULL_BASE"
           if [[ "$base" == 0000000000000000000000000000000000000000 ]]; then
             base=$(git merge-base HEAD "refs/remotes/origin/$HULL_DEFAULT_BRANCH"); fi
-          npm install --prefix "$RUNNER_TEMP/hull" --no-save --package-lock=false --ignore-scripts marked@15.0.12
+          npm install --prefix "$RUNNER_TEMP/hull" --no-save --package-lock=false --ignore-scripts marked@15.0.12 web-tree-sitter@0.27.2 yaml@2.8.2 prettier@3.10.1 @lumis-sh/wasm-javascript@0.26.6 @lumis-sh/wasm-bash@0.26.8 @lumis-sh/wasm-kotlin@0.26.7 @lumis-sh/wasm-python@0.26.7 @lumis-sh/wasm-toml@0.26.4 @lumis-sh/wasm-gitignore@0.26.4
           checker=.hull/hull.mjs
           if [[ template/hull.yml -ef .github/workflows/hull.yml ]]; then checker=scorer/hull.mjs; fi
           NODE_PATH="$RUNNER_TEMP/hull/node_modules" node "$checker" check --base "$base"
