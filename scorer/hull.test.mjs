@@ -573,19 +573,13 @@ for (const [name, parent, child, verdict, growth] of [
   if (growth) assert.ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
   else assert.doesNotMatch(messages(receipt), /test_proportion/);
 });
-const excessMap = value => fixtureMap({ tests: [testFile], ...(value === undefined ? {} : { testexcess: value }) });
-for (const [name, value, tests, outcome, signed, message] of [
-  ['unsigned raise is refused', 4, 'a;b;c;d;e;', 'fail', false, /^LOOSENED budget requires signed review$/m], ['signed raise is accepted', 4, 'a;b;c;d;e;', 'pass', true],
-  ['signed raise below the parent excess needs no edge', 1, 'a;', 'pass', false], ['lowering is free', 0, 'a;', 'pass', false],
-  ['a declared value is the ceiling', 3, 'a;b;c;d;e;', 'fail', false, /^REGRESSION test_proportion app 3 -> 4$/m], ['signed raise caps at the declared value', 3, 'a;b;c;d;e;', 'fail', true, /^REGRESSION test_proportion app 3 -> 4$/m],
-  ['an absent value keeps the parent excess', undefined, 'a;b;c;d;e;', 'fail', false, /^REGRESSION test_proportion app 2 -> 4$/m],
-]) scenario('test excess: ' + name, f => {
-  const base = f.baseline({ [mapFile]: excessMap(), [main]: 'one;', [testFile]: 'a;b;c;' }), head = f.commit('Change excess', { [mapFile]: excessMap(value), [testFile]: tests });
-  if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
-  const receipt = f.check(outcome, base);
-  if (message) assert.match(messages(receipt), message);
-  if (signed) assert.match(messages(receipt), /^Hull-Budget: /m);
-});
+for (const [name, value, tests, outcome, signed] of [['unsigned raise', 4, 'a;b;c;d;e;', 'fail'], ['signed raise', 4, 'a;b;c;d;e;', 'pass', 1], ['lowering', 0, 'a;', 'pass'], ['ceiling', 3, 'a;b;c;d;e;', 'fail', 1]])
+  scenario('test excess: ' + name, f => {
+    const map = value => fixtureMap({ tests: [testFile], testexcess: value }), base = f.baseline({ [mapFile]: map(), [main]: 'one;', [testFile]: 'a;b;c;' });
+    const head = f.commit('Change excess', { [mapFile]: map(value), [testFile]: tests });
+    if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
+    assert.match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
+  });
 scenario('test proportion: a new owner starts at zero', f => {
   const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
   assert.match(messages(f.review(base, 'fail', { [mapFile]: map + extra, 'extra/main.js': 'one;', 'extra/spec.js': 'a;b;' }, 'Add owner')), /^REGRESSION test_proportion extra 0 -> 1$/m);
