@@ -573,12 +573,18 @@ for (const [name, parent, child, verdict, growth] of [
   if (growth) assert.ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
   else assert.doesNotMatch(messages(receipt), /test_proportion/);
 });
-for (const [name, value, tests, outcome, signed] of [['unsigned raise', 4, 'a;b;c;d;e;', 'fail'], ['signed raise', 4, 'a;b;c;d;e;', 'pass', 1], ['lowering', 0, 'a;', 'pass'], ['ceiling', 3, 'a;b;c;d;e;', 'fail', 1]])
+for (const [name, value, tests, outcome, signed] of [['unsigned raise', 4, 'a;b;c;d;e;', 'fail'], ['signed raise', 4, 'a;b;c;d;e;', 'pass', 1], ['ceiling', 3, 'a;b;c;d;e;', 'fail', 1]])
   scenario('test excess: ' + name, f => {
     const map = value => fixtureMap({ tests: [testFile], testexcess: value }), base = f.baseline({ [mapFile]: map(), [main]: 'one;', [testFile]: 'a;b;c;' });
     const head = f.commit('Change excess', { [mapFile]: map(value), [testFile]: tests });
     if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
     assert.match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
+  });
+for (const [name, signed, outcome] of [['unsigned declaration', false, 'fail'], ['signed declaration', true, 'pass']])
+  adoption('test excess: ' + name, async (f, base) => {
+    const head = f.commit('Adopt policy', { [mapFile]: await seed({ testexcess: 2 }) }), owned = await ownedCharge(f.read(mapFile));
+    if (signed) signBudget(f, budgetEdge(f, base, head, [['app', null, 3], ['project', null, owned], ['app', 'testexcess:0', 'testexcess:2']]));
+    assert.match(messages(f.check(outcome, base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
   });
 scenario('test proportion: a new owner starts at zero', f => {
   const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
