@@ -43,12 +43,12 @@ function parseMap(source, files, migration) {
   assert(Object.keys(top).every(key => key === 'docs' && textList(top.docs, pattern)), 'invalid legacy docs declaration');
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
-  const fields = ['role', 'paths', 'budget', 'productionbudget', 'page', 'nonhandwritten', ...lineTypes, ...lists];
+  const fields = ['role', 'paths', 'budget', 'productionbudget', 'testexcess', 'page', 'nonhandwritten', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
   for (const [name, component] of Object.entries(components)) {
     const { role, paths, budget, productionbudget, page } = component;
     assert(Object.keys(component).every(key => fields.includes(key)) && textList([role]) && (migration || /^[a-z][a-z0-9-]*$/.test(role)) &&
-      textList(paths, pattern) && paths.length && count(budget ?? productionbudget) && (budget === undefined || productionbudget === undefined) &&
+      textList(paths, pattern) && paths.length && count(budget ?? productionbudget) && (budget === undefined || productionbudget === undefined) && (component.testexcess === undefined || count(component.testexcess)) &&
       lists.every(key => !Object.hasOwn(component, key) || textList(component[key])) &&
       (page === undefined || (relative(page) && markdownPage(page))), 'invalid map fields for component ' + name);
     for (const field of lineTypes) {
@@ -698,6 +698,12 @@ async function main(verb, tail, receipt) {
   const policy = component => component?.budget ?? (component ? 'production:' + component.productionbudget : null);
   const changes = Object.keys(receipt.deltas).map(name => [name, policy(priorMap.components[name]), policy(map.components[name])])
     .filter(([, old, next]) => old !== next);
+  const excess = name => Math.max((previous.get(name)?.tests ?? 0) - (previous.get(name)?.production ?? 0), 0);
+  const limit = (name, component) => component?.testexcess ?? excess(name);
+  for (const name of current.keys()) {
+    const was = limit(name, priorMap.components[name]), next = map.components[name].testexcess;
+    if (next > was) changes.push([name, 'testexcess:' + was, 'testexcess:' + next]);
+  }
   if (changes.length) {
     const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
     const tag = 'hull-budget/' + target + '/' + head;
@@ -706,10 +712,10 @@ async function main(verb, tail, receipt) {
     const prefix = JSON.stringify(edge) + ' ', key = process.env.HULL_REVIEW_KEY;
     if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
       verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
-    else if (!adoption || current.values().some(owner => owner.spare)) fail('LOOSENED budget requires signed review');
+    else if (!adoption || current.values().some(owner => owner.spare) || changes.some(([, , next]) => String(next).startsWith('testexcess:'))) fail('LOOSENED budget requires signed review');
   }
   for (const [name, { production, tests, spare }] of current) {
-    const allowed = Math.max((previous.get(name)?.tests ?? 0) - (previous.get(name)?.production ?? 0), 0);
+    const allowed = map.components[name].testexcess ?? excess(name);
     if (tests - production > allowed) fail('REGRESSION test_proportion ' + name + ' ' + allowed + ' -> ' + (tests - production));
     const cap = map.components[name].productionbudget;
     if (cap !== undefined && production > cap) fail('LOOSENED production budget contract ' + name);
