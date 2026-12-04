@@ -741,11 +741,22 @@ scenario('a staged rename and chmod charge like the commit', f => {
   const committed = f.check('pass', base), view = receipt => [receipt.deltas, receipt.candidate.totals, receipt.candidate.findings];
   assert.deepEqual(view(staged), view(committed)); assert.deepEqual(committed.deltas.app, { total: 0, production: 0, tests: 0 });
 });
-scenario('a substituted dependency is refused', (f, t) => {
-  const real = path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), fake = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-deps-'));
-  t.after(() => fs.rmSync(fake, { recursive: true, force: true }));
-  for (const name of fs.readdirSync(real).filter(name => name !== 'yaml')) fs.symlinkSync(path.join(real, name), path.join(fake, name));
-  fs.mkdirSync(path.join(fake, 'yaml')); fs.writeFileSync(path.join(fake, 'yaml/index.js'), 'module.exports = {};\n'); f.put('docs/x.yml', 'a: b\n');
-  const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, encoding: 'utf8', env: { ...process.env, NODE_PATH: fake } });
-  assert.deepEqual([result.status, /unpinned dependency yaml/.test(result.stderr)], [1, true], result.stderr);
+scenario('an owned gitlink costs its object name', f => {
+  const base = f.baseline(); f.index('160000', base, 'src/sub'); f.git('commit', '-qm', 'Add gitlink');
+  assert.deepEqual(f.check('pass', base).deltas.app, { total: 3, production: 0, tests: 0 });
+});
+for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
+  ['entry condition', 'marked', { NODE_OPTIONS: '-C import' }], ['link', 'yaml/probe-link'], ['nested link', 'yaml/dist/compose'], ['fifo', 'yaml/probe-fifo']]) scenario('a changed dependency is refused: ' + name, f => {
+  const modules = path.join(f.root, '.git/node_modules'), target = path.join(modules, file);
+  fs.cpSync(path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), modules, { recursive: true }); f.put('docs/x.js', 'const a = 1;\n'); f.put('docs/x.yml', 'a: b\n');
+  if (name.endsWith('link')) {
+    const destination = name === 'link' ? path.join(f.root, '.git') : target + '2';
+    if (name === 'nested link') fs.renameSync(target, destination);
+    fs.symlinkSync(destination, target);
+  } else if (name === 'fifo') execFileSync('mkfifo', [target]);
+  else if (!env) fs.appendFileSync(target, ' ');
+  const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, timeout: 5000, killSignal: 'SIGKILL', encoding: 'utf8', env: { ...process.env, ...env, NODE_PATH: modules } });
+  assert.ifError(result.error);
+  const pkg = file.split('/')[0], special = name.endsWith('link') || name === 'fifo';
+  assert.deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
 });

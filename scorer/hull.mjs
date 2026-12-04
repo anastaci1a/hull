@@ -4,7 +4,40 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, randomUUID, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
-const { Marked } = createRequire(import.meta.url)('marked');
+const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
+const setDigest = rows => rows.reduce((hash, [name, file]) => hash.update(JSON.stringify([name, digestOf(file)]) + '\n'), createHash('sha256')).digest('hex');
+const need = createRequire(import.meta.url), memo = new Map(), once = (key, make) => memo.get(key) ?? memo.set(key, make()).get(key);
+const pins = Object.fromEntries(`marked 7c3f61c63686caa3a60de55b21f11bfc113f68c22dc30d0ede83dc9354e7b7ed
+web-tree-sitter 466a0bb3dc12bee79b4ba7ac22b615b4e651ee68f9c8065ba0ed5852a6b87d76
+yaml 847080e4565607db17e765fbc7c41c738fb92e25283bcd2e647e1c3e341ab2ba
+prettier/plugins/babel.js 5de15e08a4d2d0897d64b8895d0fc1c3c11ed0cf454d6edfcdeda59275669bfa
+@lumis-sh/wasm-javascript/tree-sitter-javascript.wasm ec8cceda8d6fb9078ab0dcf5ca2198646d9df3db9df086647e8d0a67929aa16e
+@lumis-sh/wasm-bash/tree-sitter-bash.wasm 41ed9faa206f7e09071023eb19c588a2b6c4d197d3307b817e71b5d99717a16f
+@lumis-sh/wasm-kotlin/tree-sitter-kotlin.wasm 6f5e62178104436402ed7b65f9df01a57bea4af6a83200a17f5fa2e10515b05e
+@lumis-sh/wasm-python/tree-sitter-python.wasm 848b5c3f0603eb3f73d5dce7e7d007b78189e5693f67eb49a7c43a9a6160706b
+@lumis-sh/wasm-toml/tree-sitter-toml.wasm 06a95df7228e3af389b9963d611556fc591dccd63adb275a6177beff89681332
+@lumis-sh/wasm-gitignore/tree-sitter-gitignore.wasm c6f7e0fccf0bb6236edefb0b1fd9a03de08b64c2305002b6679b31f88ee738c6
+tree-sitter-jq/tree-sitter-jq.wasm 92a48381f8be8393d9b26e300a6541b4b8772f34be5b7c5432ecec55180b0722`.split('\n').map(row => row.split(' ')));
+// A pin digests the installed package holding its entry, and the entry its spec selects; a link inside it is refused.
+const pinned = spec => once(spec, () => {
+  const name = spec.match(/^(@[^/]+\/)?[^/]+/)[0], refusal = 'unpinned dependency ' + spec;
+  const installed = need.resolve.paths(spec).map(base => path.join(base, name)).find(file => fs.existsSync(file));
+  const root = fs.realpathSync(installed);
+  const files = [], dirs = [''];
+  for (const dir of dirs) {
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const item = path.join(dir, entry.name);
+      if (entry.isDirectory()) dirs.push(item);
+      else { assert(entry.isFile(), refusal + ': ' + item); files.push(item); }
+    }
+  }
+  const file = need.resolve(spec), entry = path.relative(root, file);
+  assert(files.includes(entry), refusal);
+  const rows = files.sort().map(item => [item, { bytes: fs.readFileSync(path.join(root, item), { flag: fs.constants.O_NOFOLLOW }) }]);
+  assert.equal(setDigest([[spec, { bytes: entry }], ...rows]), pins[spec], refusal);
+  return file;
+});
+const { Marked } = need(pinned('marked'));
 const markdown = new Marked({ gfm: true, extensions: [{
   name: 'displayMath', level: 'block', start: source => source.indexOf('$$'),
   tokenizer(source) {
@@ -86,7 +119,6 @@ function addsCoverage(previous, glob) {
 const git = (root, args, encoding = 'utf8', input) => execFileSync('git', ['--no-replace-objects', ...args], {
   cwd: root, encoding, input, maxBuffer: 64 * 1024 * 1024, stdio: 'pipe', env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' },
 });
-const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
 const blob = (mode, bytes) => mode === '120000' ? { mode, link: bytes, linkHash: 'link:' + digestOf({ bytes }) } : { mode, bytes };
 function inventory(root, tree, lost) {
   const list = (...args) => git(root, args, 'latin1').split('\0').filter(Boolean).flatMap(row => {
@@ -133,22 +165,6 @@ const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
 // Token measure. Each charged text costs max(lexical words, ceil(code points / 16)); a file with a pinned grammar charges its named leaves.
-const need = createRequire(import.meta.url), memo = new Map(), once = (key, make) => memo.get(key) ?? memo.set(key, make()).get(key);
-const pins = Object.fromEntries(`web-tree-sitter 63dfddbe48b8063e660fd9448c21f1604a021de7e8cb610ca357ecad7e3fc248
-yaml 2d58984e0ae80de4acbd8f009fab332f5ce77d9e1a5f138a3058a0ada6567fb9
-prettier/plugins/babel.js 78ec0c9b08128b8d01e79a1b1f67dda19ac099cf5fd82b7d601308b4047e8de3
-@lumis-sh/wasm-javascript/tree-sitter-javascript.wasm 78869fe841c92a0adaed35a081f662771011101f23b127c9d8741abdf37103d1
-@lumis-sh/wasm-bash/tree-sitter-bash.wasm 9440d159d2afba2f1dd2de21e03b02f0b11e612ab2cb0ec1872ddc65ef5cbc0d
-@lumis-sh/wasm-kotlin/tree-sitter-kotlin.wasm fb12daaa0cc7ee3eaa85950e213bf102beb881d29c78208ef89bb4fd3052b68a
-@lumis-sh/wasm-python/tree-sitter-python.wasm 7d8934e5bd5f808e44a8352722c06b1c11d30ea0f4a5bc0e4ace614a6e24cb0f
-@lumis-sh/wasm-toml/tree-sitter-toml.wasm 6be619e4a01e3017b7847f44cbec4717de45274ffddf224716ffe90e9a12e4c5
-@lumis-sh/wasm-gitignore/tree-sitter-gitignore.wasm 9ba1940efdaa40c92d2fd1f984223bc780688c8bf39f26321936e4a83576754e
-tree-sitter-jq/tree-sitter-jq.wasm dac21264346d5bf02b61b869ae898099bcda45b8789414aa72ab4b8fbf1a46b8`.split('\n').map(row => row.split(' ')));
-const pinned = spec => {
-  const file = need.resolve(spec);
-  assert.equal(createHash('sha256').update(fs.readFileSync(file)).digest('hex'), pins[spec], 'unpinned dependency ' + spec);
-  return file;
-};
 const parserOf = lang => once(lang, async () => {
   const { Parser, Language } = need(pinned('web-tree-sitter')), parser = (await once('init', () => Parser.init()), new Parser());
   parser.setLanguage(await Language.load(pinned(Object.keys(pins).find(spec => spec.endsWith('/tree-sitter-' + lang + '.wasm')))));
@@ -367,19 +383,18 @@ function language(file, source) {
   return byName ?? byShebang ?? 'text';
 }
 const textOf = bytes => { try { const text = utf8.decode(bytes); return text.includes('\0') ? null : text; } catch { return null; } };
-// Charge every owned blob once. A link is its target text and may not leave the tree.
+// Charge every owned entry once. A link or gitlink is its target text; a link may not leave the tree.
 async function price(files, components) {
   const owners = Object.values(components);
   for (const [file, entry] of files) {
-    if (entry.gitlink) continue;
     if (entry.link) {
       const target = textOf(entry.link);
       assert(target !== null && !target.startsWith('/') && !/^\.\.(?:\/|$)/.test(path.posix.normalize(path.posix.join(path.posix.dirname(file), target))), 'refuse: link leaves the tree: ' + file);
     }
     if (file === scoreFile || !owners.some(component => matches(component.paths, file))) continue;
-    const source = textOf(entry.bytes ?? entry.link);
+    const source = entry.gitlink ?? textOf(entry.bytes ?? entry.link);
     if (source === null) assert(owners.some(component => component.nonhandwritten?.has(file)), 'refuse: non-text blob needs a nonhandwritten binding: ' + file);
-    entry.tokens = source === null ? 0 : await once(JSON.stringify([file, contentId(entry)]), () => charge(entry.link ? 'text' : language(file, source), source));
+    entry.tokens = source === null ? 0 : await once(JSON.stringify([file, contentId(entry)]), () => charge(entry.bytes ? language(file, source) : 'text', source));
   }
 }
 function boundaries(entries, components, report) {
@@ -507,12 +522,9 @@ function freshness(files, file, meta) {
     inputs.push(item[1].startsWith('"') ? JSON.parse(item[1]) : item[1]);
   }
   assert(inputs.length, 'hull_files requires at least one path');
-  const hash = createHash('sha256');
-  for (const input of [...new Set(inputs)].sort()) {
-    assert(relative(input) && input !== file && files.get(input)?.bytes, 'invalid or missing described file ' + input);
-    hash.update(JSON.stringify([input, digestOf(files.get(input))]) + '\n');
-  }
-  return { line: 'hull_hash: ' + hash.digest('hex'), rows, index: hashes[0] ?? rows.length };
+  const described = [...new Set(inputs)].sort().map(input => [input, files.get(input)]);
+  for (const [input, entry] of described) assert(relative(input) && input !== file && entry?.bytes, 'invalid or missing described file ' + input);
+  return { line: 'hull_hash: ' + setDigest(described), rows, index: hashes[0] ?? rows.length };
 }
 function documentation(files, entries, ownersOf, add, root, projection) {
   const claims = new Set(entries.map(([, component]) => component.page)), cache = new Map(), dirs = new Set(['.']), written = new Set();
