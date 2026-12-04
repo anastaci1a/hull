@@ -326,7 +326,7 @@ function ansi(source) {
   try { return bytes.includes(0) ? undefined : utf8.decode(bytes); } catch { return undefined; }
 }
 function yamlCharge(source) {
-  const { parseDocument, isAlias, isScalar, isMap, Lexer } = yaml(), document = parseDocument(source, { version: '1.2', schema: 'core', intAsBigInt: true, uniqueKeys: true });
+  const { parseDocument, isAlias, isScalar, isMap, Lexer } = yaml(), document = parseDocument(source, { version: '1.2', schema: 'core', intAsBigInt: true });
   assert.equal(document.errors.length + document.warnings.length, 0, 'refuse: yaml parse recovery');
   const value = node => {
     if (node === null) return 1;
@@ -483,7 +483,6 @@ function resolve(files, dirs, target, materialize) {
     materialize?.(at);
     if (!part || part === '.') continue;
     at = path.posix.join(at, part);
-    if (at === '..') return;
     const bytes = files.get(at)?.link;
     if (!bytes) continue;
     const link = utf8.decode(bytes);
@@ -557,7 +556,6 @@ function documentation(files, entries, ownersOf, add, root, projection) {
         const decoded = decodeURIComponent(location.split('?')[0]), hash = decodeURIComponent(fragment);
         if (decoded.startsWith('/') || forbidden.test(decoded)) throw new Error('invalid local path');
         const target = location ? path.posix.join(path.posix.dirname(file), decoded) : file, real = resolve(files, dirs, target, materialize);
-        if (!real) throw new Error('missing local target');
         const { bytes } = files.get(real);
         materialize?.(real, bytes);
         const directory = root(), operand = path.join(directory, target), canonical = path.join(directory, real);

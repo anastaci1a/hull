@@ -87,7 +87,7 @@ const scenario = (name, run) => test(name, t => {
   const index = (mode, oid, file) => git('update-index', '--add', '--cacheinfo', [mode, oid, file].join(','));
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
-  return run({ root, git, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
+  return run({ root, runScorer, git, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
 });
 const put = (file, content) => f => f.put(file, content), alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
 const testsField = field('tests', [testFile]);
@@ -100,20 +100,20 @@ const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), '
     ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']], ['duplicate command across owners', alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'], ['duplicate role', alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
   ['duplicate config across owners', alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'], ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
   ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter('budget = 20', 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), 'budget_overrun'], ['budget ignores layout', alter('budget = 20', 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), null],
-  ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null], ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null], ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x' }), 'unmapped_file'],
+  ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null], ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null], ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x', 'src/**': 'note' }), 'unmapped_file'],
   ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null], ['deleted tracked files leave the inventory', tracked({ 'old.txt': 'x' }, { 'old.txt': null }), null],
   ['a tracked file replaced by a directory counts only its unmapped leaf', tracked({ stray: 'x' }, { stray: null, 'stray/leaf': 'x' }), 'unmapped_file'],
   ['unknown dependency', alter('deps = ["project"]', 'deps = ["missing"]'), 'unverified_coverage', true], ['unknown use', alter(use(), use('unknown')), 'unverified_coverage', true], ['unowned public name', alter('public = []', 'public = ["name:project.read"]'), 'unverified_coverage', true], ['missing declaration', alter('uses = []\n', ''), 'unverified_coverage', true],
-  ['public use with dependency', alter(use(), use('read')), null], ['distinct private use with dependency', alter(use(), use('write', 'write')), 'reachIns/reach_in'], ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
+  ['public use with dependency', alter(use(), use('read')), null], ['role use stays unresolved', alter(use(), 'uses = ["role:project"]'), 'unverified_coverage', true], ['distinct private use with dependency', alter(use(), use('write', 'write')), 'reachIns/reach_in'], ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ], docs: [
   ['missing component page', alter('page = "docs/app.md"', ''), 'missing_page'], ['shared component page keeps its canonical claim', alter('page = "docs/project.md"', 'page = "docs/app.md"')], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
-  ['canonical outside docs', alter('page = "docs/app.md"', 'page = "src/page.md"', { 'src/page.md': '# Page\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
+  ['canonical outside docs', alter('page = "docs/app.md"', 'page = "src/page.md"', { 'src/page.md': '# Page\n\n---\nhull_files:\n  - src/missing.js\n---\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
   ...[['missing H1', '## Features\n'], ['heading jump', '# App\n\n### Features\n']].map(([name, body]) => [name, put(appPage, body), 'prose']), ['tagged JS', put(appPage, appBody + '\n```js\nconst x = 3;\n```\n')], ['hidden formula', put(appPage, appBody + '\n<!-- `x = y` -->\n')],
   ['math in raw code', put(appPage, '# App\n\n```text\nx = y\n```\n\n## Features\n'), 'prose'], ['display math is recognized', put(appPage, '# App\n\n$$\nx = y\n$$\n\n## Features\n')], ['bad local target', projectLink('[Missing](no.md)\n'), 'link'], ['repository-root links from a nested page', projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), ['link', 'link', 'link']],
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'],
+  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter('page = "docs/project.md"', 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -140,9 +140,10 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
 });
 for (const [name, input, target = appPage, attempts = 1, linked] of [
   ['unmapped page', null, 'not-maintained.md'], ['page without a declaration'], ['missing input', 'src/missing.js'], ['input outside the project', '../main.js'], ['second list', 'src/main.js\nhull_files:\n  - src/main.js'], ['two hashes', 'src/main.js\nhull_hash: a\nhull_hash: b'], ['self-listing page', appPage, appPage, 2],
-  ['non-Markdown file', main, 'src/notes.txt'],
+  ['non-Markdown file', main, 'src/notes.txt'], ['backslash input', 'src/win\\note.txt'],
   ['page through a symlinked directory', main, appPage, 1, true],
 ]) scenario('stamp refuses ' + name, (f, t) => {
+  if (name === 'backslash input') f.put(input, 'one');
   if (input) f.put(target, declaration.replace(main, input) + '# App\n');
   if (linked) {
     const docs = path.join(f.root, 'docs'), outside = f.root + '-docs'; t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
@@ -178,7 +179,7 @@ const syntax = [
   ["encoded path and fragment", "[Guide](%67uide.md#%66eatures)", 0, nativeRead("guide.md")], ["wrong filename case", "[Guide](Guide.md)", 1], ["missing percent-encoded target", "[Guide](%6dissing.md)", 1], ["tree escape", "[Other](../../absent)", 1], ["live symlink", "[Guide](current)", 0, nativeRead("current")], ["dangling symlink", "[Old](old)", 1], ["missing image", "![Cover](missing.svg)", 1],
   ["empty image description", "![](cover.svg)", 1], ["described image", "![Cover](cover.svg)", 0, nativeRead("cover.svg")], ["code span Markdown", "`[Example](missing.md)`", 0, undefined, "[Example](missing.md)"], ["code span HTML", "`<a href=\"missing.md\">example</a>`", 1], ["non-heading HTML id", "<a id=\"manual\"></a>\n\n[Manual](#manual)", 1], ["malformed escape", "[Bad](%ZZ)", 1],
   ["valid relative", "[Root](../README.md)", 0, nativeRead("../README.md")], ["encoded root", "[Root](%2FREADME.md)", 1], ["network path", "[Root](//cdn.invalid/README.md)", 1], ["slash only", "[Root](/)", 1], ["valid metadata", "---\nnote: \"[Guide](guide.md)\"\n---\n# From", 0, nativeRead("guide.md")], ["repeated references", "---\nnote: \"[X][x]\"\n---\n# From\n\n[X][x]\n\n[x]: missing.md", 2],
-  ["reference masks", "---\nnote: |-\n  ~~~\n---\n# From\n\n[M](missing.md)", 1, undefined, "[M](missing.md)"], ["metadata HTML", "---\nnote: |-\n  <a href=\"missing.md\">M</a>\n---\n# From", 1], ["nested symlink target", "[Guide](to-docs/current)", 0, nativeRead("to-docs/current")], ["relative directory", "[Directory](../docs/)", 1], ["file with trailing slash", "[Not a directory](guide.md/)", 1],
+  ["reference masks", "---\nnote: |-\n  ~~~\n---\n# From\n\n[M](missing.md)", 1, undefined, "[M](missing.md)"], ["metadata HTML", "---\nnote: |-\n  <a href=\"missing.md\">M</a>\n---\n# From", 1], ["nested symlink target", "[Guide](to-docs/current)", 0, nativeRead("to-docs/current")], ["relative directory", "[Directory](../docs/)", 1], ["file with trailing slash", "[Not a directory](guide.md/)", 1], ["trailing slash before a valid link", "[A](guide.md/) [B](guide.md)", 1],
   ["HTML second attr", "<video src=\"guide.md\" poster=\"no.jpg\">", 1], ["literal in display math", "$$\n[Broken](no.md)\n$$", 0, undefined, "[Broken](no.md)"], ["duplicate loss in render view", "[Heading](guide.md#features-1)", 1], ["relative same page", "[From](#from)", 0, nativeRead("from.md")], ["relative same page, wrong case", "[From](#From)", 1],
   ["parentheses inside an inline destination", "[Manual](manual(v2).txt)", 0, nativeRead("manual(v2).txt")], ["question mark as filename data", "[Notes](what%3Fnow.txt?mode=plain)", 0, nativeRead("what?now.txt")], ["hash as filename data", "[Figure](figure%231.txt)", 0, nativeRead("figure#1.txt")], ["percent character decoded once", "[Cost](cost%2520.txt)", 0, nativeRead("cost%20.txt")], ["plus signs remain literal", "[C++](C++.txt)", 0, nativeRead("C++.txt")],
   ["decomposed Unicode filename beside its composed namesake", "[Label](cafe%CC%81.txt)", 1], ["Setext heading via multiline reference definition", "[Notes][n]\n\n[n]:\n  guide.md#field-notes", 0, nativeRead("guide.md")],
@@ -186,13 +187,13 @@ const syntax = [
   ["blank HTML image alt on an external image", "<img src=\"https://example.invalid/cover\" alt=\"   \">", 1], ["shortcut reference inside a block quote", "> [Missing]\n\n[Missing]: retired.txt", 1], ['network path with a Git namesake', link('//cdn.invalid/README.md'), 1], ['metadata and body with different labels', metadata('note: "[First](missing.md)"', title + '[Second](missing.md)'), 2], ['plain URL in YAML is data', metadata('note: absent-proof.md'), 0, undefined, "[Reference](absent-proof.md)"],
 ], resolution = [
   ['oversized component', 'a'.repeat(256)], ['excessive traversals', aliasPath(41)], ['cycle', 'cycle'], ['replacement character is valid data', 'replacement', 0], ['invalid UTF-8 path', '%C0%AF'], ['malformed fragment', 'guide.md#%ZZ'], ['invalid UTF-8 fragment', 'guide.md#%C0%AF'],
-  ['NUL', 'a%00b'], ['backslash', 'a%5Cb'], ['control', 'a%09b'], ['DEL', 'a%7Fb'], ['lexical escape', '../../README.md'], ['bare parent directory', '..'], ['query only', '?mode=raw'], ['missing name', 'nowhere'], ['regular file in prefix', 'asset.bin/next'],
+  ['NUL', 'a%00b'], ['backslash', 'a%5Cb'], ['control', 'a%09b'], ['DEL', 'a%7Fb'], ['control in a link target', 'ctl'], ['lexical escape', '../../README.md'], ['bare parent directory', '..'], ['query only', '?mode=raw'], ['missing name', 'nowhere'], ['regular file in prefix', 'asset.bin/next'],
   ['directory endpoint', 'qa'], ['gitlink endpoint', 'gitlink'], ['binary asset', 'asset.bin', 0], ['undecodable Markdown', 'invalid.md#errata'], ['directory search denied', 'qa/live-failure-context.md', 1, 'existsSync', 'EACCES'],
   ['file read denied', 'asset.bin', 1, 'readFileSync', 'EACCES'], ['fragment read denied', 'guide.md#features', 1, 'readFileSync', 'EACCES'], ['unclassified stat fault', 'asset.bin', 1, 'statSync', 'EMFILE'], ['fragment I/O fault', 'guide.md#features', 1, 'readFileSync', 'EIO'],
   ['canonical path differs', 'asset.bin', 1, 'realpathSync.native', 'path'], ['measured bytes differ', 'asset.bin', 1, 'readFileSync', 'bytes'], ['special-file stat', 'asset.bin', 1, 'statSync', 'special'],
 ].map(([name, href, count = 1, operation, error]) => [name, link(href), count, operation ? [operation, href.split('#')[0], error] : count ? undefined : nativeRead(href)]);
 for (const [name, source, count, fault, activated] of [...syntax, ...resolution]) scenario('link grammar: ' + name, f => {
-  aliases(f, { current: 'guide.md', old: 'absent.md', 'to-docs': '.', 'appendix.md': 'appendix.txt', [alias]: '.', cycle: 'cycle', replacement: '�.txt' });
+  aliases(f, { current: 'guide.md', old: 'absent.md', 'to-docs': '.', 'appendix.md': 'appendix.txt', [alias]: '.', cycle: 'cycle', replacement: '�.txt', ctl: 'a\x7fb' });
   let base = f.baseline({ ...fixtures, [mapFile]: linkMap(['docs/asset.bin', 'docs/invalid.md']), 'docs/asset.bin': Buffer.from([0, 255]), 'docs/�.txt': 'data', 'docs/a\x7fb': 'data',
     'docs/invalid.md': Buffer.concat([Buffer.from('# Errata\n\n'), Buffer.from([255])]) });
   if (name === 'gitlink endpoint') {
@@ -304,9 +305,10 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   assert.deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
   sameOwners(receipt, ['app', 'archive', 'store']);
 });
-scenario('mapped base unknown coverage resolving to zero exits 1', f => {
-  const receipt = f.review(f.baseline({ [mapFile]: fixtureMap({ uses: undefined }) }), 'unknown', { [mapFile]: map }, 'Declare empty uses');
-  assert.deepEqual([receipt.base.totals.reachIns, receipt.candidate.totals.reachIns], [null, 0]);
+for (const [fields, count] of [[{}, 0], [privateUse, 1]]) scenario('unknown coverage resolving to ' + count, f => {
+  const receipt = f.review(f.baseline({ [mapFile]: fixtureMap({ uses: undefined }) }), 'unknown', { [mapFile]: fixtureMap(fields) }, 'Declare uses');
+  assert.deepEqual([receipt.base.totals.reachIns, receipt.candidate.totals.reachIns], [null, count]);
+  assert.doesNotMatch(messages(receipt), /REGRESSION reachIns/);
 });
 const numbered = (prefix, count) => Array.from({ length: count }, (_, index) => prefix + index);
 const publicNames = numbered('project.api', 7489), privateKeys = numbered('private.key', 41), ownDocs = numbered('documentation.helper', 8);
@@ -392,7 +394,7 @@ test('Action: both workflow views pin the integrated checkout and full ancestry'
   assert.match(yaml, /uses: actions\/checkout@[^\n]+\n\s+with: \{ fetch-depth: 0,/);
 }));
 scenario('Action: new branch uses the merge base with the default branch', f => {
-  const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, stray: 'x\n' });
+  const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, 'src/tool.sh': 'x', stray: 'x\n' });
   f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ [mapFile]: fixtureMap({ budget: 22 }, { budget: 1e5 }), 'default-only': 'x\n' })); feature(f, base);
   f.baseline({ [mapFile]: fixtureMap({ budget: 21 }, { budget: 1e5 }), 'feature-only': 'x\n' });
   const runner = path.join(f.root, '.git'), modules = path.join(runner, 'hull', 'node_modules');
@@ -400,7 +402,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   fs.symlinkSync(path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), modules, 'dir');
   const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, ''), env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_DEFAULT_BRANCH: 'default/lane' };
   for (const HULL_BASE of ['0'.repeat(40), base]) {
-    const result = spawnSync('bash', ['-e', '-c', 'npm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
+    const result = spawnSync('bash', ['-e', '-c', 'ln -sf "$(realpath "$(command -v "${HULL_SHFMT:-shfmt}")")" .git/shfmt\nunset HULL_SHFMT\nPATH=.git:$PATH\nnpm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
     matchAll(messages(expectResult(result, 1, true)), /^LOOSENED budget requires signed review$/m, /^REGRESSION structure 1 -> 2$/m);
   }
   assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
@@ -434,6 +436,12 @@ for (const [name, fields, detail] of [
   if (fields.tests) f.put(testFile, three + 'extra\n');
   assert.match(messages(await policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
   await policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
+});
+for (const tip of [true, false]) adoption('history: unreadable ' + (tip ? 'tip' : 'ancestor') + ' subtree', async f => {
+  const old = f.commit('Old tree', { 'old/deep/file': 'old\n' }), oid = f.git('rev-parse', old + ':old/deep');
+  f.put('old/deep/file', null); const base = tip ? old : f.commit('Remove subtree');
+  f.put('.git/objects/' + oid.slice(0, 2) + '/' + oid.slice(2), null);
+  await policy(f, base, 'unknown');
 });
 for (const name of ['same map', 'looser map', 'move', 'case', 'merge', 'graft', 'replace', 'shallow', 'missing commit', 'missing tree', 'shallow first'])
   adoption('history: ' + name, async (f, root) => {
@@ -472,15 +480,28 @@ for (const offTarget of [true, false]) adoption(offTarget ? 'off-target policy' 
   if (!offTarget) return;
   f.git('merge', '-s', 'ours', '--no-edit', 'feature'); await policy(f, f.commit('Remove merged policy', { [mapFile]: null }), 'unknown');
 });
-scenario('init using another state directory leaves the checkout alone', (f, t) => {
-  const state = fs.mkdtempSync(path.join(path.dirname(f.root), 'hull-external-')); t.after(() => fs.rmSync(state, { recursive: true, force: true }));
-  fs.writeFileSync(path.join(state, 'map.toml'), map);
+for (const [name, file, data, fault] of [['index', '.git/index', 'bad'], ['file', 'docs/note.txt', 'note', ['readFileSync', 'note.txt', 'EIO']]])
+  scenario('init refuses an unreadable ' + name, f => {
+    f.put(file, data);
+    const result = f.runScorer(['init', '--state', '.hull'], fault && importFault(fault, false));
+    assert.deepEqual([result.status, fs.existsSync(path.join(f.root, scoreFile))], [1, false]);
+  });
+for (const [option, value] of [['--root', ''], ['--state', '--example']]) scenario('invalid operand for ' + option, f => {
+  f.put('--example/map.toml', map);
+  assert.match(f.expect(1, 'init', option, value).stderr, /invalid option/);
+});
+scenario('init --state refuses a symlinked map', (f, t) => {
+  const state = fs.mkdtempSync(f.root + '-state-'), real = path.join(state, 'real.toml'), file = path.join(state, 'map.toml');
+  t.after(() => fs.rmSync(state, { recursive: true, force: true }));
+  fs.writeFileSync(real, map); fs.symlinkSync('real.toml', file); f.expect(1, 'init', '--state', state);
+  assert.equal(fs.existsSync(path.join(state, 'score.json')), false);
+  fs.renameSync(real, file);
   const before = f.git('status', '--porcelain'); f.expect(0, 'init', '--root', f.root, '--state', state);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { ...zero, identities: {} });
   assert.deepEqual([f.git('status', '--porcelain'), fs.existsSync(path.join(f.root, scoreFile))], [before, false]);
 });
 for (const [name, before, after, diagnostic] of [
-  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['non-Markdown page', 'page = "docs/app.md"', 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
+  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['backslash in declared path', '["src/**"]', '["src/**","win\\\\name"]', /invalid map fields/], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['missing role', 'role = "app"\n', ''], ['wildcard production', production, 'production = ["src/*.js"]'], ['non-Markdown page', 'page = "docs/app.md"', 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
   ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
     ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
     ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, 'budget = 20', 'budget = ' + value]),
@@ -497,6 +518,13 @@ scenario('outside consumer installs Hull from the template', f => {
     '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
   assert.deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
   execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
+});
+test('cold grammar charges initialize the parser once', () => {
+  const child = spawnSync(process.execPath, ['--test-name-pattern=50 statements$', '-e', `const { Parser } = require('web-tree-sitter'), { init } = Parser;
+    let ready;
+    Parser.init = () => { console.error('init'); return ready ??= init.call(Parser); };
+    import(process.argv[1]);`, import.meta.filename], { encoding: 'utf8' });
+  assert.equal(expectResult(child, 0).stderr, 'init\n');
 });
 const body = (n, line, glue) => Array.from({ length: n }, (_, i) => line(i)).join(glue), js = n => body(n, i => `console.log(${i})`, ';'), sh = n => body(n, i => `echo s${i}`, '; ');
 const b64 = s => Buffer.from(s).toString('base64'), hex = s => Buffer.from(s).toString('hex');
@@ -559,9 +587,84 @@ test('layout cannot move the charge', async () => {
   for (const [lang, compact, spread] of layouts) assert.equal(await charge(lang, spread), await charge(lang, compact), lang);
 });
 test('named leaves, comments, identifiers and empty literals are charged', async () => {
-  const rows = [['javascript', 'x;\n', 1], ['javascript', '// one two three\nx;\n', 4], ['javascript', 'const a = [];\n', 2], ['javascript', `x("${'abcdefgh'.repeat(10)}");\n`, 6], ['javascript', `${'q'.repeat(160)};\n`, 10],
-    ['bash', 'echo hi # note here\n', 4], ['text', 'one two three\n', 3], ['text', 'abcdefghijklmnop'.repeat(4) + '\n', 5], ['markdown', '# Title\n\nSome words here.\n', 4]];
-  for (const [lang, source, tokens] of rows) assert.equal(await charge(lang, source), tokens, lang + ' ' + JSON.stringify(source));
+  const rows = {
+    javascript: [
+      ['x;\n'],
+      ['// one two three\nx;\n', 4],
+      ['const a = [];\n', 2],
+      [`x("${'abcdefgh'.repeat(10)}");\n`, 6],
+      [`${'q'.repeat(160)};\n`, 10],
+      ["`................${x}`; `a${x}b`; 'a'-'b'; f('a'/*c*/+'b')", 10],
+      ["`\\7${o}\\b00O`;\n.1_0;\n/qqqqqqqqqqqqqqq/", 7],
+      ["", 0],
+    ],
+    bash: [
+      ["cat ${a//} <<!\n...........\\\n\\\\.\\\\\\x4\\\n1\n!\n\".............\\\\\\\\\\\n\\\nx41\" a\\\\\\\n\\\\\\\nb $?${#}\n", 12],
+      ["echo $'...............\\\\x21' # note here\n", 4],
+      ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 23],
+      ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 19],
+      ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 32],
+      ["local y=\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀$'\\q'\n$'\\11\\11'\n$'a\\U4b'\n$'a\\x4b'\n$'f\\xfff'\n$'😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀'\n\"qqqqqqqqqqqqqqq\\\"\"\n\"qqqqqqqqqqqqqqq\\$\"\n$'qqqqqqqqqqqqqqqq\\''\n$'qqqqqqqqqqqqqqqq\\?'", 15],
+      ["o\\ \\ \\ \\ \\ \\ \\ \\ \n'1\\1'\n$'\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n'\n$'a\\bb'\n$'a\\Eb'\n$'a\\vb'\n\"x\\x\"\n$'a\\\\\\f\\nb\\\\\\tc\\\\\\nd\\\\\\r\\ne'\n$'aaaaaaaaaaaaaaaa\\a'\n$'eeeeeeeeeeeeeeee\\e'", 19],
+      ["$'qqqqqqqqqqqqqqqq\\\"'\n$'a\\uDFFFb'\n$'qqqqqqqqqqqqqqqq\\u4'\n$'1\\4\\U1F600'\n\"q$(f)q\"\nt<<\"END\"\nqqqqqqqqqqqqqq\\`\nEND\nt<<\\END\nqqqqqqqqqqqqqq\\`\nEND\nt<<END\nqqqqqqqqqqqqqqqq\\\\\nEND\nt<<END\nqqqqqqqqqqqqq\\\n  \nEND", 28],
+      ["#!/bin/sh\n[[ a ]]\n\nt<<END\nqqqqqqqqqqqqqqq\\`\nEND", 8],
+    ],
+    text: [
+      ['one two three\n', 3],
+      ['😀😀😀😀abcdefghijkl'.repeat(4) + '\n', 5],
+      ["a\\x41b a\\U00110000b", 3],
+      ["\\uD8000O0\\\n1\n0Xe5\\u{D00}\n0b_\n1_\\\n#\\x41\\xff\na\\uFF21b\n0X_\n0B1\n0o7\n\\u{a}\n1.51.57", 11],
+      ["a\\uD801\\uDC00b", 2],
+    ],
+    markdown: [
+      ['# Title\n\nSome words here.\n', 4],
+      ["a\\_b&#98;&amp;"],
+      ["&nbsp;s;&#xD00;\nq&#XA;\na&#98;c\n&apos;_&lt;\na&gt;b\n&b;٣", 8],
+      ["&quot;&quot;"],
+      ["\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"],
+      ["&lt;"],
+      ["&apos;"],
+      ["&amp;"],
+      ["&nbsp;"],
+      ["qqqqqqqqqqqqqq\\'\n"],
+      ["qqqqqqqqqqqqqq\\?\n"],
+      ["qqqqqqqqqqqqqq\\{\n"],
+    ],
+    python: [
+      ["('a' b'b')+'c'; r'\\n a'; f'a {y} b'; ('a' \\\n)+'b'", 10],
+      ["(\"\\U0.2.5e+7\"'\\n\\7')\n((''#\n'')+'')\n\"T\\bF\\aG\"\n(R\"\\0v\"\"\\101\\r0\"\"\")\n(fb''+'')\n(bf''+'')\n('')+(rb'+''')\n'5\\u{0}'''\n(' \\ \\ \\ ''\\ \\ \\ \\ \\ ')\n('\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n')\n''\"E\\v1\"", 22],
+      ["(Br'''''')+(b'''\\e\\u{F600}0''')\n(''#c d\n\"2.5+٣٤\\ \\f\")\n('')\n(f\"7{y}\")+(\"5\")\n('E\\n'\"1\")\n(\"q\\t2\")(\"\")\n(\"\"#\n\"\\71U\"\"\")\n(\"\")(\"\\u{41\\f0\")\n''\"\"", 22],
+      ["('''\\t0\\r\\t\\v{''')+(B\"\\U0001F600\")\n('')(\"u\\e0\")", 5],
+    ],
+    kotlin: [
+      ["val a = \"\"\"raw\\n\"\"\"\nval b = \"x $y z\"\nval c = 1L + 0xFF", 14],
+      ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 11],
+    ],
+    toml: [
+      ["\"application_key\"=\"\"\"a\\\n b\"\"\"", 2],
+      ["a='''qqqqqqqqqqqqqqq'''\na=\"\"\"qqqqqqqqqqqqqqq\"\"\"\na=\"\"\"a\\\nqqqqqqqqqq\\u004a\\\n  c\"\"\"\na=\"a^\\U0001F600\"\na='qqqqqqqqqqqqqqqq'\na=\"qqqqqqqqqqqqqqqq\"\nb='²\\a\\U0001F600'\nc=\"\"\"\\uD800 d\"\"\"\ne=1", 19],
+      ["a=\"\"\"\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\"\"\"", 2],
+    ],
+    gitignore: [
+      ["a\\ b\n", 2],
+      ["!  \\\\ \\\\ \\\\ \\\\ \\\\ \\\\  \n"],
+    ],
+    yaml: [
+      ["%YAML 1.1\n---\na: &x 100000000000000000000000000000000\nb: *x\nc: 1:2", 10],
+      ["# c"], ["# note\u2028---", 2],
+      ["- {y}", 2],
+    ],
+    json: [
+      ["[1.000000000000000,\".............\\\\uD800\\uDC00\\uD800\\\\uDFFF\"]", 4],
+      ["[[{\"\":\"1E-3\"}], [[1000000000000000000000,\"\",true],1e00], \"0b2\\\\a\\\\U00000041\"]", 9],
+    ],
+    jq: [
+      ["\"\\\n\\(.x)\\\n\", \"\\u{a}\", \"ffxffxffxffxff\\xff\"", 5],
+      ["\"a\\\n a\\x4A\"", 2],
+    ],
+  };
+  for (const [lang, cases] of Object.entries(rows)) for (const [source, tokens = 1] of cases)
+    assert.equal(await charge(lang, source), tokens, lang + ' ' + JSON.stringify(source));
 });
 for (const [name, parent, child, verdict, growth] of [
   ['tests may equal production', ['one;two;', 'a;b;'], ['one;two;', 'c;d;'], 'pass'], ['tests above production from a clean parent', ['one;two;', 'a;b;'], ['one;two;', 'a;b;c;'], 'fail', '0 -> 1'],
@@ -615,11 +718,20 @@ scenario('non-text blobs need a nonhandwritten binding', f => {
   assert.match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
   f.alter('page = "docs/project.md"', 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
 });
-for (const [name, file, source, message] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/]])
+for (const [name, file, source, message] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
+  ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
+  ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/]])
   scenario('refusal: ' + name, f => { f.put(file, source); assert.match(f.expect(1, 'init').stderr, message); });
-scenario('a shebang selects the grammar and the charge', async f => {
-  const source = '#!/usr/bin/env node\nconst a = [1, "two words"];\n', exact = await charge('javascript', source) + await charge('javascript', f.read(main));
-  f.put('src/tool', source); f.alter('budget = 20', 'budget = ' + exact); assert.doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
+scenario('a shebang selects the grammar and the charge', f => {
+  const list = '["", "", ""]\n', words = '"" "" ""\n';
+  for (const ext of ['cjs', 'mjs', 'jq', 'py', 'yaml', 'kt', 'kts']) f.put('src/a.' + ext, list);
+  f.edit({
+    'src/tool': '#!/usr/bin/env node\nconst a = [1, "two words"];\n',
+    'src/a.sh': words, 'src/sh': '#!/bin/sh\n' + words, 'src/a.md': 'a\\_b\n',
+    'src/py': '#!/usr/bin/env python3\n' + list, 'src/jq': '#!/usr/bin/env jq\n' + list,
+  });
+  const exact = 54;
+  f.alter('budget = 20', 'budget = ' + exact); assert.doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
   f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); assert.match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
 });
 scenario('a staged rename and chmod charge like the commit', f => {
