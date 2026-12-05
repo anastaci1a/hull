@@ -434,6 +434,9 @@ test('Action: both workflow views pin the integrated checkout and full ancestry'
   doesNotMatch(yaml, /pull_request\.head\.sha/);
   match(yaml, /uses: actions\/checkout@[^\n]+\n\s+with: \{ fetch-depth: 0,/);
 }));
+test('Action: check step exports the pinned dependency paths', () => matchAll(workflow,
+  /^ {10}export +(?:[^\n]+ )?NODE_PATH="\$RUNNER_TEMP\/hull\/node_modules"(?= |$)/m,
+  /^ {10}export +(?:[^\n]+ )?HULL_SHFMT="\$RUNNER_TEMP\/hull\/shfmt"(?= |$)/m));
 scenario('Action: new branch uses the merge base with the default branch', f => {
   const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, 'src/tool.sh': 'x', stray: 'x\n' });
   f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ [mapFile]: fixtureMap({ budget: 22 }, { budget: 1e5 }), 'default-only': 'x\n' })); feature(f, base);
