@@ -12,7 +12,7 @@ A malformed map fails validation before the score is written. Review initial fin
 ## Change a project
 Give each Git file, kebab-case role, full command and qualified config key one owner. Claim one canonical page per owner. Orphans lack both claim and owner. Use literal segments, *, or terminal **. Check Markdown at every depth. Declare test support in tests. Production excludes docs, config, generated and vendor text.
 
-Charge owned tokens by default: each text costs the larger of its words and its code points divided by 16, and a file with a pinned grammar charges its named leaves, so layout and quoting never move a charge. Tracked links and every blob must be text inside the tree.
+Count static words. Charge at least ceil(UTF-8 bytes / 16) per static value and per file. Track text blobs and in-tree links. Text and Markdown slack can carry live dense text.
 
 An inherited gitlink pin delegates content review to the child repository. Any change to a root .gitmodules name or its entry, including case variants, requires fresh parent review for the pins that remain. If a base tree is malformed, have the parent reviewer accept the repaired tree out of band as the new baseline.
 

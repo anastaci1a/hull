@@ -182,7 +182,7 @@ const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString
 const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
-// Token measure. Each charged text costs max(lexical words, ceil(code points / 16)); a file with a pinned grammar charges its named leaves.
+// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a file with a pinned grammar charges its named leaves.
 const parserOf = lang => once(lang, async () => {
   const { Parser, Language } = need(pinned('web-tree-sitter')), parser = (await once('init', () => Parser.init()), new Parser());
   parser.setLanguage(await Language.load(pinned(Object.keys(pins).find(spec => spec.endsWith('/tree-sitter-' + lang + '.wasm')))));
@@ -195,12 +195,11 @@ const named = (_, ...hex) => {
   const digits = hex.slice(0, 4).find(Boolean), code = parseInt(digits ?? '', 16);
   return !digits ? '' : code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : ' ';
 };
-// NUL marks a hole and is not counted.
-const cost = text => {
+const cost = (text, holes = 0) => {
   const read = String(text).replace(escape, named);
-  return Math.max((read.match(lexeme) ?? []).length, Math.ceil([...read.replaceAll('\0', '')].length / 16));
+  return Math.max((read.match(lexeme) ?? []).length, Math.ceil((Buffer.byteLength(text) - holes) / 16));
 };
-const lit = text => Math.max(1, cost(text));
+const lit = (text, holes) => Math.max(1, cost(text, holes));
 const comment = node => node.type === 'comment' || node.type.endsWith('_comment');
 const textAtoms = new Set('string template_string string_literal concatenated_string quoted_key'.split(' '));
 const scalars = Object.fromEntries(Object.entries({ javascript: 'number true false null', jq: 'number true false null', python: 'integer float true false none',
@@ -255,7 +254,7 @@ async function walk(node, lang) {
   if (comment(node)) return lit(node.text);
   if (textAtoms.has(node.type) || (addition.has(node.type) && stringKind(node, lang))) {
     const holes = [];
-    let total = lit(await literal(node, lang, holes));
+    let total = lit(await literal(node, lang, holes), holes.filter(child => !comment(child)).length);
     for (const hole of holes) total += comment(hole) ? lit(hole.text) : Math.max(1, await leaves(hole, lang));
     return total;
   }
@@ -299,7 +298,7 @@ function bashCharge(source, root) {
       if (piece.Type === 'Lit') {
         const value = piece.Value ?? '';
         current += quoted ? value.replace(/\\(["\\$\x60\n])/g, (_, c) => c === '\n' ? '' : c) : value.replace(/\\([\s\S])/g, (_, c) => c === '\n' ? '' : c);
-      } else if (piece.Type === 'SglQuoted') current += piece.Dollar ? ansi(piece.Value ?? '') ?? '' : piece.Value ?? '';
+      } else if (piece.Type === 'SglQuoted') current += (piece.Dollar ? ansi(piece.Value ?? '') : undefined) ?? piece.Value ?? '';
       else if (piece.Type === 'DblQuoted') for (const child of piece.Parts ?? []) part(child, true);
       else {
         texts.push(current); current = '';
@@ -311,7 +310,7 @@ function bashCharge(source, root) {
     let cursor = from;
     for (const [start, end] of live) { masks.push([cursor, start]); cursor = end; }
     masks.push([cursor, to]);
-    words.push([from, to, lit(texts.join('\0'))]);
+    words.push([from, to, lit(texts.join('\0'), live.length)]);
   }
   function collect(node, role) {
     if (!node || typeof node !== 'object') return;
@@ -328,9 +327,10 @@ function bashCharge(source, root) {
     if (node.type === 'heredoc_body') {
       const quoted = /['"\\]/.test(node.parent.children.find(child => child.type === 'heredoc_start')?.text ?? '');
       let text = node.text;
-      for (const child of [...node.namedChildren].reverse()) if (child.type !== 'heredoc_content') text = text.slice(0, child.startIndex - node.startIndex) + '\0' + text.slice(child.endIndex - node.startIndex);
-      units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'))]);
-      for (const child of node.namedChildren) if (child.type !== 'heredoc_content') visit(child);
+      const inner = node.namedChildren.filter(child => child.type !== 'heredoc_content');
+      for (const child of [...inner].reverse()) text = text.slice(0, child.startIndex - node.startIndex) + '\0' + text.slice(child.endIndex - node.startIndex);
+      units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'), inner.length)]);
+      inner.forEach(visit);
     } else if (comment(node)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
     else if (node.childCount) node.children.forEach(visit);
     else if (node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
@@ -378,7 +378,8 @@ function yamlCharge(source) {
   return total + (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-export async function charge(lang, source) {
+export const charge = async (lang, source) => Math.max(await grammarCharge(lang, source), Math.ceil(Buffer.byteLength(source) / 16));
+async function grammarCharge(lang, source) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(entity[1] === 'x' || entity[1] === 'X' ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));

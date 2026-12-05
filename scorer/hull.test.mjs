@@ -678,18 +678,7 @@ for (const n of [50, 5000]) test('charge grows with the body: ' + n + ' statemen
   rows.forEach(([name], index) => { if (!name.endsWith('plain')) ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 9 ? 0 : 9], name); });
 });
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'", program = js(50), script = sh(50);
-const carriers = [
-  ['javascript', program + '\n', 150], ['bash', `node -e ${quote(program)}\n`, 152], ['bash', `node --eval=${quote(program)}\n`, 152], ['bash', `printf %s ${quote(program)} | node\n`, 153],
-  ['bash', `node <<<${quote(program)}\n`, 151], ['javascript', `eval(${JSON.stringify(program)});\n`, 151], ['javascript', `new Function(${JSON.stringify(program)})();\n`, 152],
-  ['javascript', `require('child_process').execSync(${JSON.stringify('node -e ' + quote(program))});\n`, 155], ['javascript', `require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
-  ['text', program + '\n', 150], ['bash', script + '\n', 100], ['bash', `bash -c ${quote(script)}\n`, 102], ['bash', `"$BASH" -c ${quote(script)}\n`, 103],
-  ['bash', `nohup bash -c ${quote(script)}\n`, 103], ['bash', `xargs bash -c ${quote(script)}\n`, 103], ['bash', `bash -c -- ${quote(script)}\n`, 103], ['bash', `bash -s <<<${quote(script)}\n`, 102],
-  ['bash', `echo ${quote(script)} | bash\n`, 102], ['bash', `bash <(printf %s ${quote(script)})\n`, 104], ['bash', `X=${quote(script)}\nbash -c "$X"\n`, 105],
-  ['bash', `bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103], ['text', script.replaceAll('; ', '\n') + '\n', 100],
-];
-test('a carrier costs its own words over the same program as plain code', async () => {
-  deepEqual(await Promise.all(carriers.map(([lang, source]) => charge(lang, source))), carriers.map(row => row[2]));
-});
+const quotedProgram = quote(program), quotedScript = quote(script);
 const seeded = seed => () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const values = ['alpha beta', 'one two three four five six', 'x', 'path to a file', 'a1 b2 c3 d4 e5 f6 g7 h8 i9', 'tab separated words here'];
 const requotings = {
@@ -697,7 +686,7 @@ const requotings = {
   python: { make: literal => `f = lambda a: ${literal}\n`, quotes: ["'", '"', "'''", '"""'], join: ' ', escapes: ['\\x20', '\\u0020'] },
   bash: { make: literal => `echo ${literal}\n`, quotes: ["'", '"'], join: '', escapes: [] },
 };
-for (const seed of [421597698, 20261202]) for (const [lang, { make, quotes, join, escapes }] of Object.entries(requotings)) test('re-quoting keeps the charge: ' + lang + ' seed ' + seed, async () => {
+for (const seed of [421597698, 20261202]) for (const [lang, { make, quotes, join, escapes }] of Object.entries(requotings)) test('re-quoting and file bytes: ' + lang + ' seed ' + seed, async () => {
   const random = seeded(seed), pick = list => list[Math.floor(random() * list.length)];
   for (const value of values) {
     const canonical = await charge(lang, make("'" + value + "'"));
@@ -707,7 +696,8 @@ for (const seed of [421597698, 20261202]) for (const [lang, { make, quotes, join
         const mark = pick(quotes), text = escapes.length ? [...part].map(character => character === ' ' && random() < 0.5 ? pick(escapes) : character).join('') : part;
         return mark + text + mark;
       });
-      equal(await charge(lang, make(parts.join(join))), canonical, parts.join(join));
+      const source = make(parts.join(join));
+      equal(await charge(lang, source), Math.max(canonical, Math.ceil(Buffer.byteLength(source) / 16)), source);
     }
   }
 });
@@ -716,78 +706,88 @@ const layouts = [
   ['bash', 'echo "a b" | grep c\nfor x in 1 2; do echo $x; done\n', 'echo   "a b" \\\n  | grep c\n\nfor x in 1 2\ndo\n  echo $x\ndone\n'], ['python', 'f(1, [2, 3])\nx = {"a": 1}\n', 'f(1,\n  [2,\n   3])\n\nx = {\n    "a": 1\n}\n'],
   ['toml', 'a = [1, 2]\n[t]\nb = "c d"\n', 'a = [\n  1,\n  2,\n]\n\n\n[t]\nb   =   "c d"\n'], ['yaml', 'a: [1, 2]\nb: c d\n', 'a:\n  - 1\n  - 2\nb:   c d\n'], ['json', '{"a":[1,2],"b":"c d"}', '{\n  "a": [\n    1,\n    2\n  ],\n  "b": "c d"\n}\n'],
 ];
-test('layout cannot move the charge', async () => {
+test('ordinary layout preserves charge', async () => {
   for (const [lang, compact, spread] of layouts) equal(await charge(lang, spread), await charge(lang, compact), lang);
 });
-test('named leaves, comments, identifiers and empty literals are charged', async () => {
+test('leaf charges', async () => {
+  const raw = '...............\\U00110000';
   const rows = {
     javascript: [
-      ['x;\n'],
-      ['// one two three\nx;\n', 4],
-      ['const a = [];\n', 2],
+      [program + '\n', 150], [`eval(${JSON.stringify(program)});\n`, 151], [`new Function(${JSON.stringify(program)})();\n`, 152],
+      [`require('child_process').execSync(${JSON.stringify('node -e ' + quotedProgram)});\n`, 155], [`require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
+      ['//' + raw.slice(2), 2], ['x;\n'], ['// one two three\nx;\n', 4], ['const a = [];\n', 2],
       [`x("${'abcdefgh'.repeat(10)}");\n`, 6],
-      [`${'q'.repeat(160)};\n`, 10],
+      [`${'q'.repeat(160)};\n`, 11],
       ["`................${x}`; `a${x}b`; 'a'-'b'; f('a'/*c*/+'b')", 10],
       ["`\\7${o}\\b00O`;\n.1_0;\n/qqqqqqqqqqqqqqq/", 7],
-      ["", 0],
+      ["", 0], ["\u00a0".repeat(8) + ";", 2], ["\ufeffx;  \t\t\r\r\n\n\n   ", 2],
     ],
     bash: [
-      ["cat ${a//} <<!\n...........\\\n\\\\.\\\\\\x4\\\n1\n!\n\".............\\\\\\\\\\\n\\\nx41\" a\\\\\\\n\\\\\\\nb $?${#}\n", 12],
-      ["echo $'...............\\\\x21' # note here\n", 4],
-      ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 23],
-      ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 19],
-      ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 32],
-      ["local y=\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀$'\\q'\n$'\\11\\11'\n$'a\\U4b'\n$'a\\x4b'\n$'f\\xfff'\n$'😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀'\n\"qqqqqqqqqqqqqqq\\\"\"\n\"qqqqqqqqqqqqqqq\\$\"\n$'qqqqqqqqqqqqqqqq\\''\n$'qqqqqqqqqqqqqqqq\\?'", 15],
-      ["o\\ \\ \\ \\ \\ \\ \\ \\ \n'1\\1'\n$'\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n'\n$'a\\bb'\n$'a\\Eb'\n$'a\\vb'\n\"x\\x\"\n$'a\\\\\\f\\nb\\\\\\tc\\\\\\nd\\\\\\r\\ne'\n$'aaaaaaaaaaaaaaaa\\a'\n$'eeeeeeeeeeeeeeee\\e'", 19],
-      ["$'qqqqqqqqqqqqqqqq\\\"'\n$'a\\uDFFFb'\n$'qqqqqqqqqqqqqqqq\\u4'\n$'1\\4\\U1F600'\n\"q$(f)q\"\nt<<\"END\"\nqqqqqqqqqqqqqq\\`\nEND\nt<<\\END\nqqqqqqqqqqqqqq\\`\nEND\nt<<END\nqqqqqqqqqqqqqqqq\\\\\nEND\nt<<END\nqqqqqqqqqqqqq\\\n  \nEND", 28],
+      [`node -e ${quotedProgram}\n`, 152], [`node --eval=${quotedProgram}\n`, 152], [`printf %s ${quotedProgram} | node\n`, 153],
+      [`node <<<${quotedProgram}\n`, 151], [script + '\n', 100], [`bash -c ${quotedScript}\n`, 102],
+      [`"$BASH" -c ${quotedScript}\n`, 103], [`nohup bash -c ${quotedScript}\n`, 103], [`xargs bash -c ${quotedScript}\n`, 103],
+      [`bash -c -- ${quotedScript}\n`, 103], [`bash -s <<<${quotedScript}\n`, 102], [`echo ${quotedScript} | bash\n`, 102],
+      [`bash <(printf %s ${quotedScript})\n`, 104], [`X=${quotedScript}\nbash -c "$X"\n`, 105], [`bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103],
+      ["'" + raw + "'", 2],
+      ["cat ${a//} <<!\n...........\\\n\\\\.\\\\\\x4\\\n1\n!\n\".............\\\\\\\\\\\n\\\nx41\" a\\\\\\\n\\\\\\\nb $?${#}\n", 14],
+      ["echo $'...............\\\\x21' # note here\n", 5],
+      ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 27],
+      ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 20],
+      ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 33],
+      ["local y=\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀$'\\q'\n$'\\11\\11'\n$'a\\U4b'\n$'a\\x4b'\n$'f\\xfff'\n$'😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀'\n\"qqqqqqqqqqqqqqq\\\"\"\n\"qqqqqqqqqqqqqqq\\$\"\n$'qqqqqqqqqqqqqqqq\\''\n$'qqqqqqqqqqqqqqqq\\?'", 22],
+      ["o\\ \\ \\ \\ \\ \\ \\ \\ \n'1\\1'\n$'\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n'\n$'a\\bb'\n$'a\\Eb'\n$'a\\vb'\n\"x\\x\"\n$'a\\\\\\f\\nb\\\\\\tc\\\\\\nd\\\\\\r\\ne'\n$'aaaaaaaaaaaaaaaa\\a'\n$'eeeeeeeeeeeeeeee\\e'", 20],
+      ["$'qqqqqqqqqqqqqqqq\\\"'\n$'a\\uDFFFb'\n$'qqqqqqqqqqqqqqqq\\u4'\n$'1\\4\\U1F600'\n\"q$(f)q\"\nt<<\"END\"\nqqqqqqqqqqqqqq\\`\nEND\nt<<\\END\nqqqqqqqqqqqqqq\\`\nEND\nt<<END\nqqqqqqqqqqqqqqqq\\\\\nEND\nt<<END\nqqqqqqqqqqqqq\\\n  \nEND", 29],
       ["#!/bin/sh\n[[ a ]]\n\nt<<END\nqqqqqqqqqqqqqqq\\`\nEND", 8],
     ],
     text: [
-      ['one two three\n', 3],
-      ['😀😀😀😀abcdefghijkl'.repeat(4) + '\n', 5],
+      [program + '\n', 150], [script.replaceAll('; ', '\n') + '\n', 100],
+      [raw, 2], ...['\\u{110000}', '\\uD800', '\\x00', '\\\n'].map(suffix => ['...............' + suffix, 2]),
+      ['one two three\n', 3], ['東京都中央図書館', 2], ['𠀀'.repeat(5), 2],
+      ['😀😀😀😀abcdefghijkl'.repeat(4) + '\n', 8],
       ["a\\x41b a\\U00110000b", 3],
       ["\\uD8000O0\\\n1\n0Xe5\\u{D00}\n0b_\n1_\\\n#\\x41\\xff\na\\uFF21b\n0X_\n0B1\n0o7\n\\u{a}\n1.51.57", 11],
       ["a\\uD801\\uDC00b", 2],
     ],
     markdown: [
+      [raw, 2], ['`..........&amp;`', 2],
       ['# Title\n\nSome words here.\n', 4],
       ["a\\_b&#98;&amp;"],
       ["&nbsp;s;&#xD00;\nq&#XA;\na&#98;c\n&apos;_&lt;\na&gt;b\n&b;٣", 8],
       ["&quot;&quot;"],
-      ["\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"],
-      ["&lt;"],
-      ["&apos;"],
-      ["&amp;"],
-      ["&nbsp;"],
-      ["qqqqqqqqqqqqqq\\'\n"],
-      ["qqqqqqqqqqqqqq\\?\n"],
-      ["qqqqqqqqqqqqqq\\{\n"],
+      ["\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\", 2],
+      ["&lt;"], ["&apos;"], ["&amp;"], ["&nbsp;"],
+      ["qqqqqqqqqqqqqq\\'\n", 2], ["qqqqqqqqqqqqqq\\?\n", 2], ["qqqqqqqqqqqqqq\\{\n", 2],
     ],
     python: [
+      ["r'" + raw + "'", 2], ["rb'" + raw + "'", 2],
       ["('a' b'b')+'c'; r'\\n a'; f'a {y} b'; ('a' \\\n)+'b'", 10],
       ["(\"\\U0.2.5e+7\"'\\n\\7')\n((''#\n'')+'')\n\"T\\bF\\aG\"\n(R\"\\0v\"\"\\101\\r0\"\"\")\n(fb''+'')\n(bf''+'')\n('')+(rb'+''')\n'5\\u{0}'''\n(' \\ \\ \\ ''\\ \\ \\ \\ \\ ')\n('\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n')\n''\"E\\v1\"", 22],
       ["(Br'''''')+(b'''\\e\\u{F600}0''')\n(''#c d\n\"2.5+٣٤\\ \\f\")\n('')\n(f\"7{y}\")+(\"5\")\n('E\\n'\"1\")\n(\"q\\t2\")(\"\")\n(\"\"#\n\"\\71U\"\"\")\n(\"\")(\"\\u{41\\f0\")\n''\"\"", 22],
       ["('''\\t0\\r\\t\\v{''')+(B\"\\U0001F600\")\n('')(\"u\\e0\")", 5],
     ],
     kotlin: [
+      ['"""' + raw + '"""', 2],
       ["val a = \"\"\"raw\\n\"\"\"\nval b = \"x $y z\"\nval c = 1L + 0xFF", 14],
       ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 11],
     ],
     toml: [
+      ["v='" + raw + "'", 3],
       ["\"application_key\"=\"\"\"a\\\n b\"\"\"", 2],
       ["a='''qqqqqqqqqqqqqqq'''\na=\"\"\"qqqqqqqqqqqqqqq\"\"\"\na=\"\"\"a\\\nqqqqqqqqqq\\u004a\\\n  c\"\"\"\na=\"a^\\U0001F600\"\na='qqqqqqqqqqqqqqqq'\na=\"qqqqqqqqqqqqqqqq\"\nb='²\\a\\U0001F600'\nc=\"\"\"\\uD800 d\"\"\"\ne=1", 19],
-      ["a=\"\"\"\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\"\"\"", 2],
+      ["a=\"\"\"\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\\\n\"\"\"", 3],
     ],
     gitignore: [
       ["a\\ b\n", 2],
-      ["!  \\\\ \\\\ \\\\ \\\\ \\\\ \\\\  \n"],
+      ["!  \\\\ \\\\ \\\\ \\\\ \\\\ \\\\  \n", 2],
     ],
     yaml: [
+      ["'" + raw + "'", 2],
       ["%YAML 1.1\n---\na: &x 100000000000000000000000000000000\nb: *x\nc: 1:2", 10],
       ["# c"], ["# note\u2028---", 2],
       ["- {y}", 2],
     ],
     json: [
+      ["[[],{}]"], [JSON.stringify(raw), 2], [JSON.stringify('................\0'), 2],
       ["[1.000000000000000,\".............\\\\uD800\\uDC00\\uD800\\\\uDFFF\"]", 4],
       ["[[{\"\":\"1E-3\"}], [[1000000000000000000000,\"\",true],1e00], \"0b2\\\\a\\\\U00000041\"]", 9],
     ],
