@@ -19,6 +19,7 @@ function expectResult(result, outcome, check = typeof outcome === 'string', stde
   if (typeof outcome === 'string') assert.equal(receipt.verdict, outcome, messages(receipt));
   return receipt;
 }
+const dependencyRoot = () => path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json')));
 const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = source('./hull.mjs'), workflow = source('../template/hull.yml');
 const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
 const scoreFile = '.hull/score.json', main = 'src/main.js', testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
@@ -57,7 +58,8 @@ const scenario = (name, run) => test(name, t => {
   const root = fs.mkdtempSync(path.join(process.env.HULL_TEST_TMPDIR ?? os.tmpdir(), 'hull-test-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const gitOptions = ['-c', 'user.name=Hull Tests', '-c', 'user.email=tests@example.test', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null'];
-  const git = (...args) => execFileSync('git', [...gitOptions, ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe' }).trim();
+  const pipeGit = (input, ...args) => execFileSync('git', [...gitOptions, ...args], { cwd: root, encoding: 'utf8', stdio: 'pipe', input }).trim();
+  const git = (...args) => pipeGit(undefined, ...args);
   function put(name, text) {
     const file = path.join(root, name); if (text === null) return fs.rmSync(file);
     fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -87,7 +89,22 @@ const scenario = (name, run) => test(name, t => {
   const index = (mode, oid, file) => git('update-index', '--add', '--cacheinfo', [mode, oid, file].join(','));
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
-  return run({ root, runScorer, git, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
+  return run({ root, runScorer, git, pipeGit, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
+});
+scenario('duplicate tree entries are refused', f => {
+  const base = f.baseline(), src = f.git('rev-parse', 'HEAD:src'), row = f.git('ls-tree', src) + '\n';
+  const duplicate = f.pipeGit(row.repeat(2), 'mktree');
+  const tree = f.pipeGit(f.git('ls-tree', 'HEAD').replace(src, duplicate) + '\n', 'mktree');
+  f.git('update-ref', 'HEAD', f.git('commit-tree', tree, '-p', base, '-m', 'Duplicate entries'));
+  assert.match(messages(f.check('unknown', base)), /duplicateEntries/);
+});
+for (const manifest of ['.gitmodules', '.GITMODULES']) scenario('active pin and changed ' + manifest, f => {
+  const pin = 'src/sub';
+  f.baseline({ [mapFile]: fixtureMap({}, { paths: [...projectFields.paths, manifest] }) });
+  f.index('160000', 'a'.repeat(40), pin); f.git('commit', '-qm', 'Pin child');
+  const base = f.git('rev-parse', 'HEAD');
+  f.put(manifest, '# edited manifest\n'); f.git('add', manifest); f.git('commit', '-qm', 'Change manifest');
+  assert.match(messages(f.check('fail', base)), /^LOOSENED gitlink src\/sub$/m);
 });
 const put = (file, content) => f => f.put(file, content), alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
 const testsField = field('tests', [testFile]);
@@ -402,7 +419,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   f.baseline({ [mapFile]: fixtureMap({ budget: 21 }, { budget: 1e5 }), 'feature-only': 'x\n' });
   const runner = path.join(f.root, '.git'), modules = path.join(runner, 'hull', 'node_modules');
   fs.mkdirSync(path.dirname(modules), { recursive: true });
-  fs.symlinkSync(path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), modules, 'dir');
+  fs.symlinkSync(dependencyRoot(), modules, 'dir');
   const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, ''), env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_DEFAULT_BRANCH: 'default/lane' };
   for (const HULL_BASE of ['0'.repeat(40), base]) {
     const result = spawnSync('bash', ['-e', '-c', 'ln -sf "$(realpath "$(command -v "${HULL_SHFMT:-shfmt}")")" .git/shfmt\nunset HULL_SHFMT\nPATH=.git:$PATH\nnpm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
@@ -549,16 +566,16 @@ for (const n of [50, 5000]) test('charge grows with the body: ' + n + ' statemen
 });
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'", program = js(50), script = sh(50);
 const carriers = [
-  ['JS plain', 'javascript', program + '\n', 150], ['node -e', 'bash', `node -e ${quote(program)}\n`, 152], ['node --eval=', 'bash', `node --eval=${quote(program)}\n`, 152], ['printf | node', 'bash', `printf %s ${quote(program)} | node\n`, 153],
-  ['node <<<', 'bash', `node <<<${quote(program)}\n`, 151], ['JS eval', 'javascript', `eval(${JSON.stringify(program)});\n`, 151], ['JS new Function', 'javascript', `new Function(${JSON.stringify(program)})();\n`, 152],
-  ['execSync node -e', 'javascript', `require('child_process').execSync(${JSON.stringify('node -e ' + quote(program))});\n`, 155], ['spawnSync --eval=', 'javascript', `require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
-  ['node tool.ts', 'text', program + '\n', 150], ['Bash plain', 'bash', script + '\n', 100], ['bash -c', 'bash', `bash -c ${quote(script)}\n`, 102], ['"$BASH" -c', 'bash', `"$BASH" -c ${quote(script)}\n`, 103],
-  ['nohup bash -c', 'bash', `nohup bash -c ${quote(script)}\n`, 103], ['xargs bash -c', 'bash', `xargs bash -c ${quote(script)}\n`, 103], ['bash -c --', 'bash', `bash -c -- ${quote(script)}\n`, 103], ['bash -s <<<', 'bash', `bash -s <<<${quote(script)}\n`, 102],
-  ['echo | bash', 'bash', `echo ${quote(script)} | bash\n`, 102], ['bash <(printf)', 'bash', `bash <(printf %s ${quote(script)})\n`, 104], ['variable-held bash -c', 'bash', `X=${quote(script)}\nbash -c "$X"\n`, 105],
-  ['heredoc | bash', 'bash', `bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103], ['bash lib/x.bash', 'text', script.replaceAll('; ', '\n') + '\n', 100],
+  ['javascript', program + '\n', 150], ['bash', `node -e ${quote(program)}\n`, 152], ['bash', `node --eval=${quote(program)}\n`, 152], ['bash', `printf %s ${quote(program)} | node\n`, 153],
+  ['bash', `node <<<${quote(program)}\n`, 151], ['javascript', `eval(${JSON.stringify(program)});\n`, 151], ['javascript', `new Function(${JSON.stringify(program)})();\n`, 152],
+  ['javascript', `require('child_process').execSync(${JSON.stringify('node -e ' + quote(program))});\n`, 155], ['javascript', `require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
+  ['text', program + '\n', 150], ['bash', script + '\n', 100], ['bash', `bash -c ${quote(script)}\n`, 102], ['bash', `"$BASH" -c ${quote(script)}\n`, 103],
+  ['bash', `nohup bash -c ${quote(script)}\n`, 103], ['bash', `xargs bash -c ${quote(script)}\n`, 103], ['bash', `bash -c -- ${quote(script)}\n`, 103], ['bash', `bash -s <<<${quote(script)}\n`, 102],
+  ['bash', `echo ${quote(script)} | bash\n`, 102], ['bash', `bash <(printf %s ${quote(script)})\n`, 104], ['bash', `X=${quote(script)}\nbash -c "$X"\n`, 105],
+  ['bash', `bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103], ['text', script.replaceAll('; ', '\n') + '\n', 100],
 ];
 test('a carrier costs its own words over the same program as plain code', async () => {
-  assert.deepEqual(await Promise.all(carriers.map(([, lang, source]) => charge(lang, source))), carriers.map(row => row[3]));
+  assert.deepEqual(await Promise.all(carriers.map(([lang, source]) => charge(lang, source))), carriers.map(row => row[2]));
 });
 const seeded = seed => () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const values = ['alpha beta', 'one two three four five six', 'x', 'path to a file', 'a1 b2 c3 d4 e5 f6 g7 h8 i9', 'tab separated words here'];
@@ -679,10 +696,12 @@ for (const [name, parent, child, verdict, growth] of [
   if (growth) assert.ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
   else assert.doesNotMatch(messages(receipt), /test_proportion/);
 });
-for (const [name, value, tests, outcome, signed] of [['unsigned raise', 4, 'a;b;c;d;e;', 'fail'], ['signed raise', 4, 'a;b;c;d;e;', 'pass', 1], ['ceiling', 3, 'a;b;c;d;e;', 'fail', 1]])
+const excessMap = testexcess => fixtureMap({ tests: [testFile], testexcess });
+const excessBase = (f, ceiling, tests) => f.baseline({ [mapFile]: excessMap(ceiling), [main]: 'one;', [testFile]: tests });
+for (const [name, value, outcome, signed] of [['unsigned raise', 4, 'fail'], ['signed raise', 4, 'pass', 1], ['ceiling', 3, 'fail', 1]])
   scenario('test excess: ' + name, f => {
-    const map = value => fixtureMap({ tests: [testFile], testexcess: value }), base = f.baseline({ [mapFile]: map(), [main]: 'one;', [testFile]: 'a;b;c;' });
-    const head = f.commit('Change excess', { [mapFile]: map(value), [testFile]: tests });
+    const base = excessBase(f, undefined, 'a;b;c;');
+    const head = f.commit('Change excess', { [mapFile]: excessMap(value), [testFile]: 'a;b;c;d;e;' });
     if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
     assert.match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
   });
@@ -694,16 +713,14 @@ for (const [name, signed, outcome] of [['unsigned declaration', false, 'fail'], 
   });
 for (const [value, detail] of [['x', /invalid map fields for component app/], [2 ** 53, /invalid map fields for component app/], [-1, /unsupported map syntax/], [1.5, /unsupported map syntax/]])
   scenario('test excess: invalid value ' + JSON.stringify(value), f => {
-    assert.match(messages(f.check('unknown', undefined, { [mapFile]: fixtureMap({ tests: [testFile], testexcess: value }) })), detail);
+    assert.match(messages(f.check('unknown', undefined, { [mapFile]: excessMap(value) })), detail);
   });
 scenario('test excess: a lowered ceiling is enforced', f => {
-  const map = value => fixtureMap({ tests: [testFile], testexcess: value });
-  const base = f.baseline({ [mapFile]: map(4), [main]: 'one;', [testFile]: 'a;b;c;d;e;' });
-  assert.match(messages(f.review(base, 'fail', { [mapFile]: map(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
+  const base = excessBase(f, 4, 'a;b;c;d;e;');
+  assert.match(messages(f.review(base, 'fail', { [mapFile]: excessMap(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
 });
 scenario('test excess: an unchanged declaration needs no signature', f => {
-  const map = fixtureMap({ tests: [testFile], testexcess: 5 });
-  const base = f.baseline({ [mapFile]: map, [main]: 'one;', [testFile]: 'a;b;c;d;' });
+  const base = excessBase(f, 5, 'a;b;c;d;');
   assert.doesNotMatch(messages(f.review(base, 'pass', { [main]: 'one;two;' }, 'Grow production')), /LOOSENED|REGRESSION/);
 });
 scenario('test proportion: a new owner starts at zero', f => {
@@ -747,7 +764,7 @@ scenario('a staged rename and chmod charge like the commit', f => {
 for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
   ['entry condition', 'marked', { NODE_OPTIONS: '-C import' }], ['link', 'yaml/probe-link'], ['nested link', 'yaml/dist/compose'], ['fifo', 'yaml/probe-fifo']]) scenario('a changed dependency is refused: ' + name, f => {
   const modules = path.join(f.root, '.git/node_modules'), target = path.join(modules, file);
-  fs.cpSync(path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json'))), modules, { recursive: true }); f.put('docs/x.js', 'const a = 1;\n'); f.put('docs/x.yml', 'a: b\n');
+  fs.cpSync(dependencyRoot(), modules, { recursive: true }); f.put('docs/x.js', 'const a = 1;\n'); f.put('docs/x.yml', 'a: b\n');
   if (name.endsWith('link')) {
     const destination = name === 'link' ? path.join(f.root, '.git') : target + '2';
     if (name === 'nested link') fs.renameSync(target, destination);

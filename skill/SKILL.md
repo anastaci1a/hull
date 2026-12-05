@@ -14,7 +14,7 @@ Give each Git file, kebab-case role, full command and qualified config key one o
 
 Charge owned tokens by default: each text costs the larger of its words and its code points divided by 16, and a file with a pinned grammar charges its named leaves, so layout and quoting never move a charge. Tracked links and every blob must be text inside the tree.
 
-An inherited gitlink pin delegates content review to the child repository.
+An inherited gitlink pin delegates content review to the child repository. Any change to a root .gitmodules name or its entry, including case variants, requires fresh parent review for the pins that remain. If a base tree is malformed, have the parent reviewer accept the repaired tree out of band as the new baseline.
 
 Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero.
 

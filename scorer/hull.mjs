@@ -125,10 +125,13 @@ function inventory(root, tree, lost) {
     try { return utf8.decode(Buffer.from(row, 'latin1')); } catch (error) { lost(error); return []; }
   });
   const files = new Map(), blobs = [], names = new Set();
-  for (const row of tree ? list('ls-tree', '-rz', tree) : list('ls-files', '-z', '--stage')) {
+  const validate = oid => git(root, ['hash-object', '-t', 'tree', '--stdin'], null, git(root, ['cat-file', 'tree', oid], null));
+  if (tree) validate(tree);
+  for (const row of tree ? list('ls-tree', '-rtz', tree) : list('ls-files', '-z', '--stage')) {
     const tab = row.indexOf('\t'), file = row.slice(tab + 1);
     const [mode, second, third] = row.slice(0, tab).split(' ');
     if (mode === '160000') files.set(file, { mode, gitlink: tree ? third : second });
+    else if (mode === '040000') validate(third);
     else if (tree) blobs.push([mode, third, file]);
     else names.add(file);
   }
@@ -731,7 +734,8 @@ async function main(verb, tail, receipt) {
     if (cap !== undefined && production > cap) fail('LOOSENED production budget contract ' + name);
     else if (adoption && spare < 0) fail('ADOPTION charge exceeds budget ' + name);
   }
-  for (const file of receipt.paths) if (files.get(file)?.gitlink && !before.get(file)?.gitlink) fail('LOOSENED gitlink ' + file);
+  const manifestChanged = receipt.paths.some(file => file.toLowerCase() === '.gitmodules');
+  for (const [file, { gitlink }] of files) if (gitlink && (manifestChanged || !before.get(file)?.gitlink)) fail('LOOSENED gitlink ' + file);
   const mapOnly = receipt.base.map !== candidate.map &&
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
