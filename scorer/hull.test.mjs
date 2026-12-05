@@ -723,6 +723,7 @@ test('leaf charges', async () => {
       ["", 0], ["\u00a0".repeat(8) + ";", 2], ["\ufeffx;  \t\t\r\r\n\n\n   ", 2],
     ],
     bash: [
+      [' '],
       [`node -e ${quotedProgram}\n`, 152], [`node --eval=${quotedProgram}\n`, 152], [`printf %s ${quotedProgram} | node\n`, 153],
       [`node <<<${quotedProgram}\n`, 151], [script + '\n', 100], [`bash -c ${quotedScript}\n`, 102],
       [`"$BASH" -c ${quotedScript}\n`, 103], [`nohup bash -c ${quotedScript}\n`, 103], [`xargs bash -c ${quotedScript}\n`, 103],
@@ -766,6 +767,7 @@ test('leaf charges', async () => {
       ["('''\\t0\\r\\t\\v{''')+(B\"\\U0001F600\")\n('')(\"u\\e0\")", 5],
     ],
     kotlin: [
+      [' '],
       ['"""' + raw + '"""', 2],
       ["val a = \"\"\"raw\\n\"\"\"\nval b = \"x $y z\"\nval c = 1L + 0xFF", 14],
       ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 11],
@@ -781,6 +783,7 @@ test('leaf charges', async () => {
       ["!  \\\\ \\\\ \\\\ \\\\ \\\\ \\\\  \n", 2],
     ],
     yaml: [
+      [' '],
       ["'" + raw + "'", 2],
       ["%YAML 1.1\n---\na: &x 100000000000000000000000000000000\nb: *x\nc: 1:2", 10],
       ["# c"], ["# note\u2028---", 2],
@@ -792,6 +795,7 @@ test('leaf charges', async () => {
       ["[[{\"\":\"1E-3\"}], [[1000000000000000000000,\"\",true],1e00], \"0b2\\\\a\\\\U00000041\"]", 9],
     ],
     jq: [
+      [' '],
       ["\"\\\n\\(.x)\\\n\", \"\\u{a}\", \"ffxffxffxffxff\\xff\"", 5],
       ["\"a\\\n a\\x4A\"", 2],
     ],
