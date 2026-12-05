@@ -120,14 +120,13 @@ const git = (root, args, encoding = 'utf8', input) => execFileSync('git', ['--no
   cwd: root, encoding, input, maxBuffer: 64 * 1024 * 1024, stdio: 'pipe', env: { ...process.env, GIT_GRAFT_FILE: '/dev/null' },
 });
 const blob = (mode, bytes) => mode === '120000' ? { mode, link: bytes, linkHash: 'link:' + digestOf({ bytes }) } : { mode, bytes };
-function inventory(root, tree, lost) {
+function inventory(root, tree, lost, listing = '-rtz') {
   const list = (...args) => git(root, args, 'latin1').split('\0').filter(Boolean).flatMap(row => {
     try { return utf8.decode(Buffer.from(row, 'latin1')); } catch (error) { lost(error); return []; }
   });
   const files = new Map(), blobs = [], names = new Set();
   const validate = oid => git(root, ['hash-object', '-t', 'tree', '--stdin'], null, git(root, ['cat-file', 'tree', oid], null));
-  if (tree) validate(tree);
-  for (const row of tree ? list('ls-tree', '-rtz', tree) : list('ls-files', '-z', '--stage')) {
+  for (const row of tree ? list('ls-tree', listing, validate(tree).toString().trim()) : list('ls-files', '-z', '--stage')) {
     const tab = row.indexOf('\t'), file = row.slice(tab + 1);
     const [mode, second, third] = row.slice(0, tab).split(' ');
     if (mode === '160000') files.set(file, { mode, gitlink: tree ? third : second });
@@ -670,7 +669,8 @@ async function main(verb, tail, receipt) {
   if (!tree && !alternate && fs.realpathSync(state) !== state) throw new Error('.hull must be a project directory');
   let incomplete = false;
   const lost = error => { incomplete = true; record(diagnostic(error)); };
-  const collect = snapshot => { try { return inventory(repo, snapshot, lost); } catch (error) { lost(error); return new Map(); } };
+  const collect = (snapshot, listing) => { try { return inventory(repo, snapshot, lost, listing); } catch (error) { lost(error); return new Map(); } };
+  if (ref && target !== head) collect(head, '-rdz');
   const files = collect(tree), before = base && collect(base);
   assert(receipt || !incomplete, 'incomplete inventory');
   const candidate = receipt?.candidate ?? {};

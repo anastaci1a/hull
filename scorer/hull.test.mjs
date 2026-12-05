@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+import { deepEqual, doesNotMatch, equal, ifError, match, ok } from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
@@ -9,14 +9,14 @@ import test from 'node:test';
 import { charge } from './hull.mjs';
 const source = file => fs.readFileSync(new URL(file, import.meta.url), 'utf8'), sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519', { publicKeyEncoding: { type: 'spki', format: 'pem' } });
-const messages = receipt => receipt.diagnostics.join('\n'), matchAll = (output, ...patterns) => patterns.forEach(pattern => assert.match(output, pattern));
+const messages = receipt => receipt.diagnostics.join('\n'), matchAll = (output, ...patterns) => patterns.forEach(pattern => match(output, pattern));
 function expectResult(result, outcome, check = typeof outcome === 'string', stderr = '') {
-  assert.ifError(result.error);
+  ifError(result.error);
   const status = typeof outcome === 'string' ? Number(outcome !== 'pass') : outcome;
-  assert.deepEqual([result.status, check ? result.stderr : ''], [status, stderr], result.stdout + result.stderr);
+  deepEqual([result.status, check ? result.stderr : ''], [status, stderr], result.stdout + result.stderr);
   if (!check) return result;
   const receipt = JSON.parse(result.stdout);
-  if (typeof outcome === 'string') assert.equal(receipt.verdict, outcome, messages(receipt));
+  if (typeof outcome === 'string') equal(receipt.verdict, outcome, messages(receipt));
   return receipt;
 }
 const dependencyRoot = () => path.dirname(path.dirname(createRequire(import.meta.url).resolve('marked/package.json')));
@@ -25,6 +25,7 @@ const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/p
 const scoreFile = '.hull/score.json', main = 'src/main.js', testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
 const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
 const field = (key, value) => key + ' = ' + (Array.isArray(value) ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value));
+const defaultBudget = 'budget = 20', appPageField = field('page', appPage), projectPageField = field('page', projectPage);
 function component(name, fields) {
   const defaults = { role: name, production: [], tests: [], commands: [], config: [], names: [], deps: [], public: [], uses: [], budget: 20 };
   const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) => value === undefined ? '' : field(key, value));
@@ -39,7 +40,9 @@ function signBudget(f, budget, valid = true) {
   const body = JSON.stringify(budget) + ' Approved fixture cap', signature = valid ? sign(null, Buffer.from(body), privateKey).toString('base64') : 'AAAA';
   f.git('tag', '-fa', 'hull-budget/' + budget.parent + '/' + budget.candidate, budget.candidate, '-m', signature + ' ' + body);
 }
+const delta = (total = 0, production = 0, tests = 0) => ({ total, production, tests });
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 }, coverage = uncheckedCallerInventories => ({ basis: 'declared', uncheckedCallerInventories });
+const three = 'one\ntwo\nthree\n';
 const declaration = '---\nhull_files:\n  - src/main.js\n---\n', spacedDeclaration = declaration.replace('\n---', '\n\n  - src/second.js\n---');
 const importFault = ([operation, target, error], projected) => ['--import', 'data:text/javascript,' + encodeURIComponent(`
   import fs from 'node:fs';
@@ -81,7 +84,7 @@ const scenario = (name, run) => test(name, t => {
   }
   function alter(old, replacement, file = mapFile, changes) {
     const current = read(file);
-    assert.ok(current.includes(old), old);
+    ok(current.includes(old), old);
     edit({ [file]: current.replace(old, replacement), ...changes });
   }
   const baseline = changes => commit('Install baseline', changes);
@@ -91,12 +94,30 @@ const scenario = (name, run) => test(name, t => {
   edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
   return run({ root, runScorer, git, pipeGit, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
 });
-scenario('duplicate tree entries are refused', f => {
-  const base = f.baseline(), src = f.git('rev-parse', 'HEAD:src'), row = f.git('ls-tree', src) + '\n';
-  const duplicate = f.pipeGit(row.repeat(2), 'mktree');
-  const tree = f.pipeGit(f.git('ls-tree', 'HEAD').replace(src, duplicate) + '\n', 'mktree');
-  f.git('update-ref', 'HEAD', f.git('commit-tree', tree, '-p', base, '-m', 'Duplicate entries'));
-  assert.match(messages(f.check('unknown', base)), /duplicateEntries/);
+const padded = name => rows => rows.map(([mode, oid, file]) => [file === name ? '040000' : mode, oid, file]);
+const duplicate = /duplicateEntries/, paddedMode = /zeroPaddedFilemode/;
+for (const [name, defect, editTree, directory, targetFile] of [
+  ['duplicate tree entries are refused', duplicate, rows => [...rows, rows[0]], 'src'],
+  ['delivered head: A1 unsorted root', /treeNotSorted/, rows => [rows[1], rows[0], ...rows.slice(2)]],
+  ['delivered head: A4 padded root with divergent target', paddedMode, padded('docs'), null, 'other.js'],
+  ['delivered head: A5 padded directory with divergent target', paddedMode, padded('lib'), 'src', 'src/other.js'],
+  ['delivered head: P3 padded root', paddedMode, padded('docs')],
+  ['delivered head: P16 duplicate root directory', duplicate, ([state, docs, src]) => [state, docs, ['40000', src[1], 'docs'], src]],
+]) scenario(name, f => {
+  const parent = f.baseline(directory && targetFile ? { 'src/lib/a.js': 'const a = 1;\n' } : {});
+  const entries = tree => f.git('ls-tree', tree).replace(/^0/gm, '').split('\n').map(row => {
+    const [mode, , oid, file] = row.split(/[ \t]/);
+    return [mode, oid, file];
+  });
+  const rawTree = rows => f.pipeGit(Buffer.concat(rows.flatMap(([mode, oid, file]) =>
+    [Buffer.from(mode + ' ' + file + '\0'), Buffer.from(oid, 'hex')])), 'hash-object', '-w', '-t', 'tree', '--literally', '--stdin');
+  const root = entries(parent);
+  const tree = rawTree(directory ? root.map(([mode, oid, file]) =>
+    [mode, file === directory ? rawTree(editTree(entries(oid))) : oid, file]) : editTree(root));
+  const head = f.git('commit-tree', tree, '-p', parent, '-m', name);
+  const target = targetFile ? f.commit('Target change', { [targetFile]: 'const x = 1;\n' }) : parent;
+  f.git('update-ref', 'HEAD', head);
+  match(messages(f.check('unknown', target)), defect);
 });
 for (const manifest of ['.gitmodules', '.GITMODULES']) scenario('active pin and changed ' + manifest, f => {
   const pin = 'src/sub';
@@ -104,7 +125,7 @@ for (const manifest of ['.gitmodules', '.GITMODULES']) scenario('active pin and 
   f.index('160000', 'a'.repeat(40), pin); f.git('commit', '-qm', 'Pin child');
   const base = f.git('rev-parse', 'HEAD');
   f.put(manifest, '# edited manifest\n'); f.git('add', manifest); f.git('commit', '-qm', 'Change manifest');
-  assert.match(messages(f.check('fail', base)), /^LOOSENED gitlink src\/sub$/m);
+  match(messages(f.check('fail', base)), /^LOOSENED gitlink src\/sub$/m);
 });
 const put = (file, content) => f => f.put(file, content), alter = (before, after, changes) => f => f.alter(before, after, mapFile, changes);
 const testsField = field('tests', [testFile]);
@@ -116,21 +137,21 @@ const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), '
   ['duplicate path once per item', alter('"docs/**", ".hull/**"', '"src/**", "src/*", "docs/**", ".hull/**"'),
     ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']], ['duplicate command across owners', alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'], ['duplicate role', alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
   ['duplicate config across owners', alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'], ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
-  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter('budget = 20', 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), 'budget_overrun'], ['budget ignores layout', alter('budget = 20', 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), null],
+  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter(defaultBudget, 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), 'budget_overrun'], ['budget ignores layout', alter(defaultBudget, 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), null],
   ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null], ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null], ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x', 'src/**': 'note' }), 'unmapped_file'],
   ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null], ['deleted tracked files leave the inventory', tracked({ 'old.txt': 'x' }, { 'old.txt': null }), null],
   ['a tracked file replaced by a directory counts only its unmapped leaf', tracked({ stray: 'x' }, { stray: null, 'stray/leaf': 'x' }), 'unmapped_file'],
   ['unknown dependency', alter('deps = ["project"]', 'deps = ["missing"]'), 'unverified_coverage', true], ['unknown use', alter(use(), use('unknown')), 'unverified_coverage', true], ['unowned public name', alter('public = []', 'public = ["name:project.read"]'), 'unverified_coverage', true], ['missing declaration', alter('uses = []\n', ''), 'unverified_coverage', true],
   ['public use with dependency', alter(use(), use('read')), null], ['role use stays unresolved', alter(use(), 'uses = ["role:project"]'), 'unverified_coverage', true], ['distinct private use with dependency', alter(use(), use('write', 'write')), 'reachIns/reach_in'], ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ], docs: [
-  ['missing component page', alter('page = "docs/app.md"', ''), 'missing_page'], ['shared component page keeps its canonical claim', alter('page = "docs/project.md"', 'page = "docs/app.md"')], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
-  ['canonical outside docs', alter('page = "docs/app.md"', 'page = "src/page.md"', { 'src/page.md': '# Page\n\n---\nhull_files:\n  - src/missing.js\n---\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
+  ['missing component page', alter(appPageField, ''), 'missing_page'], ['shared component page keeps its canonical claim', alter(projectPageField, appPageField)], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
+  ['canonical outside docs', alter(appPageField, 'page = "src/page.md"', { 'src/page.md': '# Page\n\n---\nhull_files:\n  - src/missing.js\n---\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
   ...[['missing H1', '## Features\n'], ['heading jump', '# App\n\n### Features\n']].map(([name, body]) => [name, put(appPage, body), 'prose']), ['tagged JS', put(appPage, appBody + '\n```js\nconst x = 3;\n```\n')], ['hidden formula', put(appPage, appBody + '\n<!-- `x = y` -->\n')],
   ['math in raw code', put(appPage, '# App\n\n```text\nx = y\n```\n\n## Features\n'), 'prose'], ['display math is recognized', put(appPage, '# App\n\n$$\nx = y\n$$\n\n## Features\n')], ['bad local target', projectLink('[Missing](no.md)\n'), 'link'], ['repository-root links from a nested page', projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), ['link', 'link', 'link']],
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter('page = "docs/project.md"', 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
+  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter(projectPageField, 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -138,9 +159,9 @@ for (const [category, rows] of Object.entries(findings)) for (const [name, chang
     const score = { ...zero }; for (const kind of expected) score[kind.split('/')[0]]++;
     if (unverified) score.reachIns = null;
     const emitted = [...stdout.matchAll(/^(\w+\/\w+) /gm)].map(match => match[1]).sort(), { identities, ...recorded } = f.recorded();
-    assert.deepEqual(stdout.trimEnd().split('\n').slice(-2), ['COVERAGE ' + JSON.stringify(coverage(score.components)), 'SCORE ' + JSON.stringify(score)], stdout + stderr);
-    assert.deepEqual([emitted, recorded, Object.values(identities).reduce((sum, count) => sum + count, 0)], [expected, score, expected.length]);
-    if (unverified) assert.equal(f.check(1).candidate.totals.reachIns, null);
+    deepEqual(stdout.trimEnd().split('\n').slice(-2), ['COVERAGE ' + JSON.stringify(coverage(score.components)), 'SCORE ' + JSON.stringify(score)], stdout + stderr);
+    deepEqual([emitted, recorded, Object.values(identities).reduce((sum, count) => sum + count, 0)], [expected, score, expected.length]);
+    if (unverified) equal(f.check(1).candidate.totals.reachIns, null);
   });
 for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
   ['source bytes', put(main, 'changed\n')], ['declared path', f => f.alter(main, 'src/alias.js', appPage, { 'src/alias.js': f.read(main) })], ['source after a blank line', put('src/second.js', 'changed\n'), spacedDeclaration], ['missing source named after a blank line', put('src/second.js', null), spacedDeclaration, 'invalid or missing described file src/second.js'],
@@ -149,11 +170,11 @@ for (const [name, change, inputs = declaration, detail = 'missing or mismatched 
   if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
   const original = (inputs + appBody).replaceAll('\n', '\r\n'); f.put(appPage, original); f.expect(0, 'stamp', appPage, '--root', 'src');
   const stampedBytes = f.read(appPage), hash = /^hull_hash: [a-f0-9]{64}\r\n/m;
-  assert.deepEqual([hash.test(stampedBytes), stampedBytes.replace(hash, '')], [true, original]);
+  deepEqual([hash.test(stampedBytes), stampedBytes.replace(hash, '')], [true, original]);
   f.baseline(); f.check('pass'); change(f);
   const output = messages(f.check(1));
   matchAll(output, /^docs\/stale_page /m, /^REGRESSION docs 0 -> 1$/m);
-  assert.ok(output.includes(detail), output);
+  ok(output.includes(detail), output);
 });
 for (const [name, input, target = appPage, attempts = 1, linked] of [
   ['unmapped page', null, 'not-maintained.md'], ['page without a declaration'], ['missing input', 'src/missing.js'], ['input outside the project', '../main.js'], ['second list', 'src/main.js\nhull_files:\n  - src/main.js'], ['two hashes', 'src/main.js\nhull_hash: a\nhull_hash: b'], ['self-listing page', appPage, appPage, 2],
@@ -167,14 +188,14 @@ for (const [name, input, target = appPage, attempts = 1, linked] of [
     f.commit('Track pages'); fs.renameSync(docs, outside); fs.symlinkSync(outside, docs);
   }
   const bytes = () => fs.readFileSync(path.join(f.root, input ? target : appPage)), before = bytes();
-  for (let attempt = 0; attempt < attempts; attempt++) { f.expect(1, 'stamp', target); assert.deepEqual(bytes(), before); }
+  for (let attempt = 0; attempt < attempts; attempt++) { f.expect(1, 'stamp', target); deepEqual(bytes(), before); }
 });
 const appPaths = '["src/**"]', future = component('future', { paths: ['future/**'], page: appPage });
 const mapEdit = (before, after) => [map, map.replace(before, after)], recursive = before => mapEdit(appPaths, before).reverse();
 const privateUse = { uses: ['name:project.write'] }, publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
-const sameOwners = (receipt, owners) => assert.deepEqual(Object.keys(receipt.deltas), owners.toSorted());
+const sameOwners = (receipt, owners) => deepEqual(Object.keys(receipt.deltas), owners.toSorted());
 const from = 'docs/from.md', guide = 'docs/guide.md', qa = 'docs/qa/live-failure-context.md', readme = 'docs/README.md';
 const title = '# From\n\n', heading = '# Guide\n\n## Known limit\n', alias = 'd'.repeat(127);
 const metadata = (note, body = title) => '---\n' + note + '\n---\n' + body, link = href => '[Link](' + href + ')';
@@ -186,7 +207,7 @@ const fixtures = { [mapFile]: linkMap(),
   'docs/cover.svg': 'svg', 'docs/manual(v2).txt': 'manual', 'docs/what?now.txt': 'notes', 'docs/figure#1.txt': 'figure', 'docs/cost%20.txt': 'cost', 'docs/C++.txt': 'plus', 'docs/café.txt': 'label', 'docs/appendix.txt': 'errata' };
 const aliases = (f, entries) => Object.entries(entries).forEach(([file, target]) => fs.symlinkSync(target, path.join(f.root, 'docs', file)));
 const compareLinks = (receipt, page, count, metadataCount = 0) => {
-  assert.deepEqual(links(receipt.candidate), { ...links(receipt.base), ...(count && { [linkKey(page)]: count }), ...(metadataCount && { [linkKey(readme)]: metadataCount }) });
+  deepEqual(links(receipt.candidate), { ...links(receipt.base), ...(count && { [linkKey(page)]: count }), ...(metadataCount && { [linkKey(readme)]: metadataCount }) });
   sameOwners(receipt, Object.keys(receipt.deltas));
 };
 const aliasPath = hops => (alias + '/').repeat(hops) + qa.slice(5);
@@ -217,8 +238,8 @@ for (const [name, source, count, fault, activated] of [...syntax, ...resolution]
     fs.mkdirSync(path.join(f.root, 'docs/gitlink')); f.index('160000', base, 'docs/gitlink');
     base = f.commit('Track gitlink');
     const { deltas, diagnostics } = f.check('fail', base + '^');
-    assert.deepEqual(deltas, { app: { total: 0, production: 0, tests: 0 }, project: { total: 3, production: 0, tests: 0 } });
-    assert.deepEqual(diagnostics.filter(line => line.startsWith('LOOSENED ')), ['LOOSENED gitlink docs/gitlink']);
+    deepEqual(deltas, { app: delta(), project: delta(3) });
+    deepEqual(diagnostics.filter(line => line.startsWith('LOOSENED ')), ['LOOSENED gitlink docs/gitlink']);
   }
   const counterpart = activated ?? (count && !fault && !source.startsWith('---\n') ? source : null);
   const edits = { [from]: (source.startsWith('---\n') ? source : title + '\n' + source), ...(counterpart && { [readme]: (metadata('note: |-\n' + counterpart.replace(/^/gm, '  ') + '\n')) }) };
@@ -238,7 +259,7 @@ const s8Cases = [
 ];
 for (const [name, page, content, count, initial, bytes] of s8Cases) scenario('link comparison: ' + name, f => {
   const short = bytes === 154, marker = 'review-spur/marker', nested = 'review-nested';
-  if (bytes) assert.equal(Buffer.byteLength(aliasPath(short ? 1 : 32)), bytes);
+  if (bytes) equal(Buffer.byteLength(aliasPath(short ? 1 : 32)), bytes);
   aliases(f, { [alias]: short ? 'review-spur/..' : '.', ...(short && { [nested]: 'review-spur/sub/../second/deep/../../..' }) });
   const markers = short ? [marker, 'review-spur/sub/marker', 'review-spur/second/deep/marker'] : [];
   const base = f.baseline({ ...docsFixtures, ...initial, ...Object.fromEntries(markers.map(file => ['docs/' + file, ''])) });
@@ -247,7 +268,7 @@ for (const [name, page, content, count, initial, bytes] of s8Cases) scenario('li
     const body = short ? title + operands.map(link).join(' ') : content;
     const r = f.review(base, count ? 'fail' : 'pass', { [page]: (body) }, 'Check link spelling', operand && nativeRead(operand));
     compareLinks(r, page, count);
-    assert.deepEqual([r.base.totals.docs, r.candidate.totals.docs, Object.keys(r.deltas).length], [5, 5 + count, 27]);
+    deepEqual([r.base.totals.docs, r.candidate.totals.docs, Object.keys(r.deltas).length], [5, 5 + count, 27]);
   }
 });
 scenario('link resolution: expanded canonical address exceeds the platform limit', f => {
@@ -260,7 +281,7 @@ scenario('link resolution: expanded canonical address exceeds the platform limit
 scenario('link resolution: incomplete checkout inventory retains attributable findings', f => {
   const base = f.baseline({ ...fixtures, 'docs/asset.bin': 'asset' });
   const edits = { [from]: (title + link('asset.bin')), [readme]: (title + link('/README.md')) };
-  assert.deepEqual(links(f.check('unknown', undefined, edits, ['readFileSync', 'asset.bin', 'EACCES']).candidate), { [linkKey(from)]: 1, [linkKey(readme)]: 1 }); fs.writeFileSync(Buffer.concat([Buffer.from(f.root + '/src/'), Buffer.from([255])]), 'x\n'); f.review(base, 'unknown', {}, 'Add undecodable path');
+  deepEqual(links(f.check('unknown', undefined, edits, ['readFileSync', 'asset.bin', 'EACCES']).candidate), { [linkKey(from)]: 1, [linkKey(readme)]: 1 }); fs.writeFileSync(Buffer.concat([Buffer.from(f.root + '/src/'), Buffer.from([255])]), 'x\n'); f.review(base, 'unknown', {}, 'Add undecodable path');
 });
 for (const flawed of [true, false]) scenario(flawed ? 'link move: destination owns inherited link and prose' : 'link move: clean page stays clean', f => {
   const old = 'docs/review-unlisted-page.md', next = 'docs/project-history/review-renamed.md';
@@ -268,9 +289,9 @@ for (const flawed of [true, false]) scenario(flawed ? 'link move: destination ow
   const base = f.baseline({ ...docsFixtures, [old]: content, 'docs/proof.txt': 'proof', 'docs/project-history/proof.txt': 'proof' });
   const moved = f.review(base, flawed ? 'fail' : 'pass', { [old]: null, [next]: content }, 'Move identical page', flawed ? undefined : nativeRead('project-history/proof.txt'));
   const pageFindings = (snapshot, file) => Object.fromEntries(Object.entries(snapshot.findings).filter(([key]) => key.endsWith(JSON.stringify(file) + ']')));
-  assert.deepEqual([pageFindings(moved.base, old), pageFindings(moved.candidate, next)], [old, next].map(file =>
+  deepEqual([pageFindings(moved.base, old), pageFindings(moved.candidate, next)], [old, next].map(file =>
     flawed ? { [linkKey(file)]: 1, [linkKey(file, 'prose')]: 1 } : {}));
-  assert.deepEqual([moved.base.totals.docs, moved.candidate.totals.docs, Object.keys(moved.deltas).length], flawed ? [7, 7, 27] : [5, 5, 27]);
+  deepEqual([moved.base.totals.docs, moved.candidate.totals.docs, Object.keys(moved.deltas).length], flawed ? [7, 7, 27] : [5, 5, 27]);
   sameOwners(moved, Object.keys(moved.deltas));
 });
 const storeApi = 'store/api.mjs', movedCaller = 'archive/main.js', read = 'store.read', peek = 'store.peek', get = 'store.get';
@@ -284,11 +305,11 @@ const bound = bindingMap(), lostRead = 'use binding ["app","name:store.read","st
 const witness = { [main]: 'import { read } from "../store/api.mjs";\nexport const value = read();\n', [storeApi]: 'export const read = () => 7;\n' };
 const callerPath = { paths: ['src/keep.js'], production: [] }, takeCallerPath = { paths: ['archive/**', 'src/**'], production: ['archive/**', main] };
 for (const [name, before, after, finding, ownership, sourceChange] of [
-  ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main], ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map], ['raised budget', ...mapEdit('budget = 20', 'budget = 21'), 'budget requires signed review'], ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
+  ['exempts accepted source', map, fixtureMap({ nonhandwritten: [main] }), 'app adds nonhandwritten path ' + main], ['contracts an exemption', fixtureMap({ nonhandwritten: [main] }), map], ['raised budget', ...mapEdit(defaultBudget, 'budget = 21'), 'budget requires signed review'], ['wider path with no new files', ...mapEdit(appPaths, '["src/**", "unused/**"]'), 'app adds path unused/**'],
   ['wildcard broadening', ...mapEdit(appPaths, '["**"]'), 'app adds path **'], ['new component', map, map + future, 'budget requires signed review'], ['removed docs inventory', ...mapEdit('"docs/**",', '')], ['adds a public name', fixtureMap(privateUse), fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }), ...reduction('reachIns')],
   ['adds a dependency', fixtureMap({ ...publicUse, deps: [] }), fixtureMap(publicUse), ...reduction('reachIns')], ['narrower path', ...mapEdit(appPaths, '["src/*"]')], ['extra path already covered', ...mapEdit(appPaths, '["src/**", "src/*"]')], ['narrows physical production', fixtureMap({ budget: undefined, productionbudget: 20 }), fixtureMap({ budget: undefined, productionbudget: 20, production: [] }), 'app drops production path ' + main], ['adds production path', ...mapEdit(production, 'production = ["src/**"]'), 'app adds production path src/**'], ['drops test path', fixtureMap({ tests: [testFile] }), map, 'app drops test path ' + testFile],
   ['equivalent recursive path replaces two depth ranges', ...recursive('["src/*", "src/*/**"]')], ['equivalent recursive path replaces three depth ranges', ...recursive('["src/*", "src/*/*", "src/*/*/**"]')], ['recursive path adds a missing intermediate depth', ...recursive('["src/*", "src/*/*/**"]'), 'app adds path src/**'],
-  ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'], ['lower budget', ...mapEdit('budget = 20', 'budget = 1'), 'budget requires signed review'], ['erases uses', fixtureMap(privateUse), map, ['use binding ["app","name:project.write","project"]', reduction('reachIns')[0]], true],
+  ['literal name cannot cover a wildcard at the same depth', ...recursive('["src/main.js", "src/*/**"]'), 'app adds path src/**'], ['lower budget', ...mapEdit(defaultBudget, 'budget = 1'), 'budget requires signed review'], ['erases uses', fixtureMap(privateUse), map, ['use binding ["app","name:project.write","project"]', reduction('reachIns')[0]], true],
   ...Object.entries(claims).map(([key, values]) => ['erases ' + key, fixtureMap({}, { [key]: values }), fixtureMap({ [key]: [] }, { [key]: values }), ...reduction('duplicateOwners')]),
   ['deletes command and config claims', fixtureMap({}, claims), fixtureMap({ commands: [], config: [] }, claims), ...reduction('duplicateOwners', '2 -> 0')], ['replaces a role', fixtureMap({}, { role: 'app' }), fixtureMap({}, { role: 'caller' }), ...reduction('duplicateOwners')], ['removes an empty component', map + future, map, ...reduction('components', '3 -> 2')],
   ...[
@@ -300,18 +321,18 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   ].map(([name, before, after, finding, change]) => [name, before, after, finding, false, change ?? {}]),
 ]) scenario((ownership ? 'map-only ownership: ' : 'map loosening: ') + name, f => {
   f.edit({ [mapFile]: before, ...(sourceChange ? witness : {}) }); if (!sourceChange) f.expect(0, 'init');
-  assert.doesNotMatch(messages(f.check('unknown', undefined, { [mapFile]: after })), /^LOOSENED /m);
+  doesNotMatch(messages(f.check('unknown', undefined, { [mapFile]: after })), /^LOOSENED /m);
   const base = f.baseline({ [mapFile]: before });
   const checkMap = ref => {
     const receipt = f.check(ref ? (finding ? 'fail' : 'pass') : 'unknown', ref, ref ? undefined : { [mapFile]: after });
-    if (finding) assert.ok([finding].flat().every(item => receipt.diagnostics.includes('LOOSENED ' + item)), messages(receipt));
-    else assert.doesNotMatch(messages(receipt), /^LOOSENED /m);
+    if (finding) ok([finding].flat().every(item => receipt.diagnostics.includes('LOOSENED ' + item)), messages(receipt));
+    else doesNotMatch(messages(receipt), /^LOOSENED /m);
     return receipt;
   };
   if (!sourceChange) checkMap();
   if (name === 'raised budget') {
     const head = f.commit('Raise owner limit'), { budget } = f.check(1, base);
-    assert.deepEqual(budget, budgetEdge(f, base, head, [['app', 20, 21]]));
+    deepEqual(budget, budgetEdge(f, base, head, [['app', 20, 21]]));
     signBudget(f, { ...budget, changes: [] }); f.check(1, base); for (const valid of [false, true]) { signBudget(f, budget, valid); f.check(valid ? 'pass' : 1, base); }
   }
   if (!ownership && !sourceChange) return;
@@ -320,15 +341,15 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   const receipt = checkMap(base);
   if (ownership) return f.review(base, Number(name === 'removes an empty component'), { [main]: 'const consolidated = true;\n' }, 'Change implementation');
   const { base: prior, candidate } = receipt;
-  assert.deepEqual([prior, candidate].map(snapshot => snapshot.totals.reachIns), [0, 0]);
+  deepEqual([prior, candidate].map(snapshot => snapshot.totals.reachIns), [0, 0]);
   if (name !== 'transfer public name from store to app') return;
-  assert.deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
+  deepEqual([candidate.totals, candidate.findings], [prior.totals, prior.findings]);
   sameOwners(receipt, ['app', 'archive', 'store']);
 });
 for (const [fields, count] of [[{}, 0], [privateUse, 1]]) scenario('unknown coverage resolving to ' + count, f => {
   const receipt = f.review(f.baseline({ [mapFile]: fixtureMap({ uses: undefined }) }), 'unknown', { [mapFile]: fixtureMap(fields) }, 'Declare uses');
-  assert.deepEqual([receipt.base.totals.reachIns, receipt.candidate.totals.reachIns], [null, count]);
-  assert.doesNotMatch(messages(receipt), /REGRESSION reachIns/);
+  deepEqual([receipt.base.totals.reachIns, receipt.candidate.totals.reachIns], [null, count]);
+  doesNotMatch(messages(receipt), /REGRESSION reachIns/);
 });
 const numbered = (prefix, count) => Array.from({ length: count }, (_, index) => prefix + index);
 const publicNames = numbered('project.api', 7489), privateKeys = numbered('private.key', 41), ownDocs = numbered('documentation.helper', 8);
@@ -353,11 +374,11 @@ for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] o
   ['seed and adoption', false, false, false, [41, 41], 'pass', [[7549, 26, 19], [7549, 27, 19]]], ['four additional private uses', false, true, false, [41, 45], 'fail', [[7549, 26, 19], [7553, 27, 19]]], ['documentation omitted on both sides', true, true, true, [null, null], 'unknown', [[7534, 0, 0], [7534, 0, 0]]], ['restored documentation with four uses on both sides', true, true, false, [45, 45], 'pass', [[7553, 26, 19], [7553, 27, 19]]],
 ]) scenario('inventory: ' + name, f => {
   const maps = [baseExtra, candidateExtra].map((extra, index) => inventory(omitDocs ? 0 : 7 + index, extra));
-  assert.deepEqual(maps.map(inventorySize), sizes);
+  deepEqual(maps.map(inventorySize), sizes);
   const receipt = f.review(f.baseline({ [mapFile]: maps[0] + '# Seeded\n' }), verdict, { [mapFile]: maps[1] + '# Adopted\n' }, 'Adopt inventory');
-  assert.deepEqual([receipt.base, receipt.candidate].map(s => [s.totals.reachIns, s.useCoverage]), counts.map(count => [count, coverage(27)]));
+  deepEqual([receipt.base, receipt.candidate].map(s => [s.totals.reachIns, s.useCoverage]), counts.map(count => [count, coverage(27)]));
   sameOwners(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
-  if (verdict === 'fail') for (const key of extraKeys) assert.match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
+  if (verdict === 'fail') for (const key of extraKeys) match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
 });
 for (const [name, before, after, category, counts, note] of [
   ['structure rises when docs fall', { [appPage]: '# App\n\n### Features\n' }, { [appPage]: appBody, stray: 'x\n' }, 'structure', '0 -> 1'], ['docs rises when structure falls', { stray: 'x\n' }, { stray: null, [projectPage]: projectTitle + '[Missing](missing.md)\n' }, 'docs', '0 -> 1'], ['structure rises from 1 to 2', { stray1: 'x\n' }, { stray2: 'x\n' }, 'structure', '1 -> 2'],
@@ -365,15 +386,15 @@ for (const [name, before, after, category, counts, note] of [
   ['duplicate owners rise as lines fall', { [main]: 'one\ntwo\n' }, { [main]: 'one\n', [mapFile]: fixtureMap({}, { role: 'app' }) }, 'duplicateOwners', '0 -> 1'], ['reach-ins rise', {}, { [mapFile]: map.replace(use(), use('write')) }, 'reachIns', '0 -> 1'], ['component count with Hull-New still ratchets', {}, { [mapFile]: map + future }, 'components', '2 -> 3', 'Hull-New: future Own isolated work'],
 ]) scenario('ratchet: ' + name, f => {
   const { base: prior, candidate, diagnostics } = f.review(f.baseline(before), counts ? 1 : 0, after, note && 'Propose ownership\n\n' + note);
-  assert.deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
-  if (!counts) assert.deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
-  if (note) assert.ok(diagnostics.includes('LOOSENED budget requires signed review'));
+  deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
+  if (!counts) deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
+  if (note) ok(diagnostics.includes('LOOSENED budget requires signed review'));
 });
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   const base = f.baseline({ stray: 'bad\n' });
-  assert.deepEqual(f.check('unknown', undefined, { stray: null }).candidate.totals, zero);
-  assert.deepEqual(f.recorded(), { ...zero, structure: 1, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
-  f.review(base, 0, {}, 'Accept removal without refreshing cache'); assert.match(messages(f.check('unknown', undefined, { stray: 'bad again\n' })), /^REGRESSION structure 0 -> 1$/m);
+  deepEqual(f.check('unknown', undefined, { stray: null }).candidate.totals, zero);
+  deepEqual(f.recorded(), { ...zero, structure: 1, identities: { 'structure/unmapped_file [[],"stray"]': 1 } });
+  f.review(base, 0, {}, 'Accept removal without refreshing cache'); match(messages(f.check('unknown', undefined, { stray: 'bad again\n' })), /^REGRESSION structure 0 -> 1$/m);
 });
 for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   ['counts-only baseline is measured', 'edited\n', 1, true], ['new identity survives an unrelated follow-up commit', 'edited\n', 1, false, true], ['unique unchanged bytes preserve the finding subject', 'original\n', 0], ['ambiguous unchanged bytes give no move exception', 'original\n', 1, false, false, true],
@@ -383,35 +404,35 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   if (legacy) f.check('unknown', undefined, { [mapFile]: map });
   const move = { old: null, new: bytes }, changes = followUp ? { [main]: 'follow-up\n' } : move;
   if (followUp) f.baseline(move);
-  const output = messages(f.review(base, status, changes, 'Candidate')); if (status) assert.match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
-  assert.doesNotMatch(output, /^REGRESSION /m);
+  const output = messages(f.review(base, status, changes, 'Candidate')); if (status) match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
+  doesNotMatch(output, /^REGRESSION /m);
 });
 scenario('growing occurrences fail even if category count is equal', f => {
   f.baseline({ [appPage]: '# App\n\n[one](one)\n', [projectPage]: projectTitle + '[other](other)\n' });
   const receipt = f.check('unknown', undefined, { [appPage]: '# App\n\n[one](one) [two](two)\n', [projectPage]: '# Project\n' });
-  assert.match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
-  assert.deepEqual([/^REGRESSION /m.test(messages(receipt)), receipt.candidate.findings['docs/link [["project"],"docs/app.md"]']], [false, 2]);
+  match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
+  deepEqual([/^REGRESSION /m.test(messages(receipt)), receipt.candidate.findings['docs/link [["project"],"docs/app.md"]']], [false, 2]);
 });
 for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their token ratio at merge' :
   'a clean merge can regress the test proportion absent on its branch', f => {
   const spec = exempt ? 'src/vendor/*' : testFile, policy = fixtureMap({ tests: [spec], ...(exempt && { nonhandwritten: [main, spec] }) });
-  const base = f.baseline({ [mapFile]: policy, [main]: 'one\ntwo\nthree\n', ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production tokens', { [main]: 'one\n' });
-  if (exempt) assert.deepEqual(f.check(0, base).deltas.app, { total: 0, production: -2, tests: 0 });
-  feature(f, base); f.review(base, 'pass', { [spec]: 'one\ntwo\nthree\n', [mapFile]: policy + '# Test policy\n' }, 'Add tests');
+  const base = f.baseline({ [mapFile]: policy, [main]: three, ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production tokens', { [main]: 'one\n' });
+  if (exempt) deepEqual(f.check(0, base).deltas.app, delta(0, -2));
+  feature(f, base); f.review(base, 'pass', { [spec]: three, [mapFile]: policy + '# Test policy\n' }, 'Add tests');
   const fail = f.check('fail', target), unknown = f.check('unknown', 'missing-ref');
-  assert.match(messages(fail), /^REGRESSION test_proportion app 0 -> 2$/m);
+  match(messages(fail), /^REGRESSION test_proportion app 0 -> 2$/m);
   f.git('merge', '--no-edit', target); const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
   f.put('.git/index', 'damaged index\n');
-  assert.deepEqual([[fail.base.tree, fail.candidate.tree], fail.checker, fail.base.map, fail.candidate.map, fail.paths],
+  deepEqual([[fail.base.tree, fail.candidate.tree], fail.checker, fail.base.map, fail.candidate.map, fail.paths],
     [trees, checker, sha256(policy), sha256(f.read(mapFile)), [mapFile, spec]]);
-  assert.deepEqual(fail.deltas, { app: { total: exempt ? 0 : 3, production: 0, tests: 3 }, project: { total: 2, production: 0, tests: 0 } });
-  assert.deepEqual([fail.base.findings, fail.candidate.findings], [{}, {}]);
-  assert.deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [zero, null, null]);
+  deepEqual(fail.deltas, { app: delta(exempt ? 0 : 3, 0, 3), project: delta(2) });
+  deepEqual([fail.base.findings, fail.candidate.findings], [{}, {}]);
+  deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [zero, null, null]);
   f.check('unknown');
 });
 test('Action: both workflow views pin the integrated checkout and full ancestry', () => [workflow, source('../.github/workflows/hull.yml')].forEach(yaml => {
-  assert.doesNotMatch(yaml, /pull_request\.head\.sha/);
-  assert.match(yaml, /uses: actions\/checkout@[^\n]+\n\s+with: \{ fetch-depth: 0,/);
+  doesNotMatch(yaml, /pull_request\.head\.sha/);
+  match(yaml, /uses: actions\/checkout@[^\n]+\n\s+with: \{ fetch-depth: 0,/);
 }));
 scenario('Action: new branch uses the merge base with the default branch', f => {
   const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, 'src/tool.sh': 'x', stray: 'x\n' });
@@ -425,9 +446,8 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
     const result = spawnSync('bash', ['-e', '-c', 'ln -sf "$(realpath "$(command -v "${HULL_SHFMT:-shfmt}")")" .git/shfmt\nunset HULL_SHFMT\nPATH=.git:$PATH\nnpm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
     matchAll(messages(expectResult(result, 1, true)), /^LOOSENED budget requires signed review$/m, /^REGRESSION structure 1 -> 2$/m);
   }
-  assert.match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
+  match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
-const three = 'one\ntwo\nthree\n';
 const ownedCharge = async bytes => await charge('toml', bytes) + await charge('markdown', appBody) + await charge('markdown', projectDoc('[App](app.md#features)\n'));
 const seed = async (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: await ownedCharge(fixtureMap(app)) + spare }, [owner]);
 const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, stray: 'Unowned\n' };
@@ -436,17 +456,17 @@ for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const si
   adoption((physical ? 'physical' : 'ordinary') + ' cap ' + cap + (signed ? ', signed' : ', unsigned'), async (f, base) => {
     const app = physical ? { budget: undefined, productionbudget: cap, nonhandwritten: [main] } : { budget: cap };
     const spare = Number(signed && !physical && cap === 2), owner = !physical && cap >= 3 ? 'constructor' : 'app';
-    if (owner === 'constructor') for (const neighbor of ['__proto__', 'toString']) assert.match(messages(f.check('unknown', undefined, { [mapFile]: await seed(app, spare, neighbor) })), /unsupported map syntax/);
+    if (owner === 'constructor') for (const neighbor of ['__proto__', 'toString']) match(messages(f.check('unknown', undefined, { [mapFile]: await seed(app, spare, neighbor) })), /unsupported map syntax/);
     const head = f.commit('Adopt policy', { [mapFile]: await seed(app, spare, owner) }), owned = await ownedCharge(f.read(mapFile));
     const edge = budgetEdge(f, base, head, [[owner, null, physical ? 'production:' + cap : cap], ['project', null, owned + spare]]);
     if (signed) signBudget(f, edge); const fits = cap >= 3 && (cap === 3 || signed), receipt = f.check(fits ? 'pass' : 'fail', base);
-    assert.deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"stray"]']],
-      [edge, { [owner]: { total: physical ? 0 : 3, production: 3, tests: 0 }, project: { total: owned, production: 0, tests: 0 } }, 1]);
-    if (signed) assert.match(messages(receipt), /^Hull-Budget: /m);
-    if (!fits) return assert.match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
+    deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"stray"]']],
+      [edge, { [owner]: delta(physical ? 0 : 3, 3), project: delta(owned) }, 1]);
+    if (signed) match(messages(receipt), /^Hull-Budget: /m);
+    if (!fits) return match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
     const within = three + (cap === 4 ? 'fourth\n' : '');
     f.review(head, 'pass', { [main]: within, [projectPage]: projectDoc('[Application](app.md#features)\n') }, 'Stay within cap');
-    assert.match(messages(f.review(head, 'fail', { [main]: within + 'extra\n' }, 'Cross cap')), /^NEW structure\/budget_overrun /m);
+    match(messages(f.review(head, 'fail', { [main]: within + 'extra\n' }, 'Cross cap')), /^NEW structure\/budget_overrun /m);
   });
 for (const [name, fields, detail] of [
   ...[['undeclared uses', { uses: undefined }], ['unresolved use', uses('project.unknown')], ['unknown dependency', { deps: ['missing'] }]]
@@ -454,7 +474,7 @@ for (const [name, fields, detail] of [
   ['foreign exemption', { nonhandwritten: [projectPage] }, /nonhandwritten/], ['physical tests exceed production', { budget: undefined, productionbudget: 3, tests: [testFile] }, /^REGRESSION test_proportion app 0 -> 1$/m],
 ]) adoption(name, async (f, base) => {
   if (fields.tests) f.put(testFile, three + 'extra\n');
-  assert.match(messages(await policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
+  match(messages(await policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
   await policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
 });
 for (const tip of [true, false]) adoption('history: unreadable ' + (tip ? 'tip' : 'ancestor') + ' subtree', async f => {
@@ -475,10 +495,10 @@ for (const name of ['same map', 'looser map', 'move', 'case', 'merge', 'graft', 
     if (name === 'graft' || shallow) f.put(shallow ? '.git/shallow' : '.git/info/grafts', base + '\n');
     if (missing) {
       const oid = f.git('rev-parse', prior + '^{' + name.slice(8) + '}'); f.put('.git/objects/' + oid.slice(0, 2) + '/' + oid.slice(2), null);
-      assert.match(messages(f.check('unknown', undefined, { [mapFile]: await seed() })), /fatal|error/i);
+      match(messages(f.check('unknown', undefined, { [mapFile]: await seed() })), /fatal|error/i);
     }
     const diagnostic = shallow ? /incomplete target history/ : missing ? /fatal|error/i : /target history contains/;
-    assert.match(messages(await policy(f, base, 'unknown', { budget: name === 'looser map' ? 4 : 3 })), diagnostic);
+    match(messages(await policy(f, base, 'unknown', { budget: name === 'looser map' ? 4 : 3 })), diagnostic);
   });
 for (const [name, file] of [
   ['deletion', mapFile], ['absent'], ['directory', mapFile + '/nested'], ['case variant', '.hull/Map.toml'], ['symlink', '.hull/alternate'], ['gitlink', mapFile], ['parent gitlink', '.hull'],
@@ -490,7 +510,7 @@ for (const [name, file] of [
     if (name === 'symlink') fs.symlinkSync('alternate', path.join(f.root, mapFile));
     f.commit('Alter policy path', { [file]: name === 'deletion' ? null : await seed() });
   }
-  assert.match(messages(f.check('unknown', base)), /expected a regular file at \.hull\/map\.toml/);
+  match(messages(f.check('unknown', base)), /expected a regular file at \.hull\/map\.toml/);
   f.git('reset', '--hard', root); await policy(f, root, 'pass');
 });
 for (const offTarget of [true, false]) adoption(offTarget ? 'off-target policy' : 'transient candidate policy', async (f, root) => {
@@ -504,39 +524,39 @@ for (const [name, file, data, fault] of [['index', '.git/index', 'bad'], ['file'
   scenario('init refuses an unreadable ' + name, f => {
     f.put(file, data);
     const result = f.runScorer(['init', '--state', '.hull'], fault && importFault(fault, false));
-    assert.deepEqual([result.status, fs.existsSync(path.join(f.root, scoreFile))], [1, false]);
+    deepEqual([result.status, fs.existsSync(path.join(f.root, scoreFile))], [1, false]);
   });
 for (const [option, value] of [['--root', ''], ['--state', '--example']]) scenario('invalid operand for ' + option, f => {
   f.put('--example/map.toml', map);
-  assert.match(f.expect(1, 'init', option, value).stderr, /invalid option/);
+  match(f.expect(1, 'init', option, value).stderr, /invalid option/);
 });
 scenario('init --state refuses a symlinked map', (f, t) => {
   const state = fs.mkdtempSync(f.root + '-state-'), real = path.join(state, 'real.toml'), file = path.join(state, 'map.toml');
   t.after(() => fs.rmSync(state, { recursive: true, force: true }));
   fs.writeFileSync(real, map); fs.symlinkSync('real.toml', file); f.expect(1, 'init', '--state', state);
-  assert.equal(fs.existsSync(path.join(state, 'score.json')), false);
+  equal(fs.existsSync(path.join(state, 'score.json')), false);
   fs.renameSync(real, file);
   const before = f.git('status', '--porcelain'); f.expect(0, 'init', '--root', f.root, '--state', state);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { ...zero, identities: {} });
-  assert.deepEqual([f.git('status', '--porcelain'), fs.existsSync(path.join(f.root, scoreFile))], [before, false]);
+  deepEqual(JSON.parse(fs.readFileSync(path.join(state, 'score.json'), 'utf8')), { ...zero, identities: {} });
+  deepEqual([f.git('status', '--porcelain'), fs.existsSync(path.join(f.root, scoreFile))], [before, false]);
 });
 for (const [name, before, after, diagnostic] of [
-  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['backslash in declared path', '["src/**"]', '["src/**","win\\\\name"]', /invalid map fields/], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['missing role', 'role = "app"\n', ''], ['wildcard production', production, 'production = ["src/*.js"]'], ['non-Markdown page', 'page = "docs/app.md"', 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
+  ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['backslash in declared path', '["src/**"]', '["src/**","win\\\\name"]', /invalid map fields/], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['missing role', 'role = "app"\n', ''], ['wildcard production', production, 'production = ["src/*.js"]'], ['non-Markdown page', appPageField, 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
   ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
     ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
-    ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, 'budget = 20', 'budget = ' + value]),
+    ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, defaultBudget, 'budget = ' + value]),
 ]) scenario('invalid map: ' + name, f => {
   f.alter(before, after); const { stderr } = f.expect(1, 'init');
-  if (diagnostic) assert.match(stderr, diagnostic);
-  assert.equal(fs.existsSync(path.join(f.root, scoreFile)), false);
+  if (diagnostic) match(stderr, diagnostic);
+  equal(fs.existsSync(path.join(f.root, scoreFile)), false);
 });
 test('init contract: malformed map exception is documented', () => {
-  assert.match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./); assert.match(scorerSource, /\/\/ .*A malformed map fails validation before the baseline write\./);
+  match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./); match(scorerSource, /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
 scenario('outside consumer installs Hull from the template', f => {
   f.baseline({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': scorerSource,
     '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
-  assert.deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
+  deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
   execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
 });
 test('cold grammar charges initialize the parser once', () => {
@@ -544,7 +564,7 @@ test('cold grammar charges initialize the parser once', () => {
     let ready;
     Parser.init = () => { console.error('init'); return ready ??= init.call(Parser); };
     import(process.argv[1]);`, import.meta.filename], { encoding: 'utf8' });
-  assert.equal(expectResult(child, 0).stderr, 'init\n');
+  equal(expectResult(child, 0).stderr, 'init\n');
 });
 const body = (n, line, glue) => Array.from({ length: n }, (_, i) => line(i)).join(glue), js = n => body(n, i => `console.log(${i})`, ';'), sh = n => body(n, i => `echo s${i}`, '; ');
 const b64 = s => Buffer.from(s).toString('base64'), hex = s => Buffer.from(s).toString('hex');
@@ -561,8 +581,8 @@ const attacks = n => [
 const charged = { 50: [150, 68, 105, 200, 99, 170, 162, 209, 106, 100, 66, 108], 5000: [15000, 7410, 11118, 22225, 11112, 15020, 15012, 22235, 11119, 10000, 7366, 10008] };
 for (const n of [50, 5000]) test('charge grows with the body: ' + n + ' statements', async () => {
   const rows = attacks(n), charges = await Promise.all(rows.map(([, lang, source]) => charge(lang, source)));
-  assert.deepEqual(charges, charged[n]);
-  rows.forEach(([name], index) => { if (!name.endsWith('plain')) assert.ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 9 ? 0 : 9], name); });
+  deepEqual(charges, charged[n]);
+  rows.forEach(([name], index) => { if (!name.endsWith('plain')) ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 9 ? 0 : 9], name); });
 });
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'", program = js(50), script = sh(50);
 const carriers = [
@@ -575,7 +595,7 @@ const carriers = [
   ['bash', `bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103], ['text', script.replaceAll('; ', '\n') + '\n', 100],
 ];
 test('a carrier costs its own words over the same program as plain code', async () => {
-  assert.deepEqual(await Promise.all(carriers.map(([lang, source]) => charge(lang, source))), carriers.map(row => row[2]));
+  deepEqual(await Promise.all(carriers.map(([lang, source]) => charge(lang, source))), carriers.map(row => row[2]));
 });
 const seeded = seed => () => { seed = (seed + 0x6d2b79f5) >>> 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const values = ['alpha beta', 'one two three four five six', 'x', 'path to a file', 'a1 b2 c3 d4 e5 f6 g7 h8 i9', 'tab separated words here'];
@@ -594,7 +614,7 @@ for (const seed of [421597698, 20261202]) for (const [lang, { make, quotes, join
         const mark = pick(quotes), text = escapes.length ? [...part].map(character => character === ' ' && random() < 0.5 ? pick(escapes) : character).join('') : part;
         return mark + text + mark;
       });
-      assert.equal(await charge(lang, make(parts.join(join))), canonical, parts.join(join));
+      equal(await charge(lang, make(parts.join(join))), canonical, parts.join(join));
     }
   }
 });
@@ -604,7 +624,7 @@ const layouts = [
   ['toml', 'a = [1, 2]\n[t]\nb = "c d"\n', 'a = [\n  1,\n  2,\n]\n\n\n[t]\nb   =   "c d"\n'], ['yaml', 'a: [1, 2]\nb: c d\n', 'a:\n  - 1\n  - 2\nb:   c d\n'], ['json', '{"a":[1,2],"b":"c d"}', '{\n  "a": [\n    1,\n    2\n  ],\n  "b": "c d"\n}\n'],
 ];
 test('layout cannot move the charge', async () => {
-  for (const [lang, compact, spread] of layouts) assert.equal(await charge(lang, spread), await charge(lang, compact), lang);
+  for (const [lang, compact, spread] of layouts) equal(await charge(lang, spread), await charge(lang, compact), lang);
 });
 test('named leaves, comments, identifiers and empty literals are charged', async () => {
   const rows = {
@@ -684,64 +704,65 @@ test('named leaves, comments, identifiers and empty literals are charged', async
     ],
   };
   for (const [lang, cases] of Object.entries(rows)) for (const [source, tokens = 1] of cases)
-    assert.equal(await charge(lang, source), tokens, lang + ' ' + JSON.stringify(source));
+    equal(await charge(lang, source), tokens, lang + ' ' + JSON.stringify(source));
 });
+const twoProduction = 'one;two;', threeTests = 'a;b;c;', fourTests = 'a;b;c;d;', fiveTests = 'a;b;c;d;e;';
 for (const [name, parent, child, verdict, growth] of [
-  ['tests may equal production', ['one;two;', 'a;b;'], ['one;two;', 'c;d;'], 'pass'], ['tests above production from a clean parent', ['one;two;', 'a;b;'], ['one;two;', 'a;b;c;'], 'fail', '0 -> 1'],
-  ['an inherited excess may stay', ['one;', 'a;b;c;'], ['one;', 'd;e;f;'], 'pass'], ['an inherited excess may not grow', ['one;', 'a;b;c;'], ['one;', 'a;b;c;d;'], 'fail', '2 -> 3'],
-  ['production growth buys test room', ['one;', 'a;b;c;'], ['one;two;', 'a;b;c;d;'], 'pass'], ['an excess may shrink', ['one;', 'a;b;c;'], ['one;', 'a;'], 'pass'],
+  ['tests may equal production', [twoProduction, 'a;b;'], [twoProduction, 'c;d;'], 'pass'], ['tests above production from a clean parent', [twoProduction, 'a;b;'], [twoProduction, threeTests], 'fail', '0 -> 1'],
+  ['an inherited excess may stay', ['one;', threeTests], ['one;', 'd;e;f;'], 'pass'], ['an inherited excess may not grow', ['one;', threeTests], ['one;', fourTests], 'fail', '2 -> 3'],
+  ['production growth buys test room', ['one;', threeTests], [twoProduction, fourTests], 'pass'], ['an excess may shrink', ['one;', threeTests], ['one;', 'a;'], 'pass'],
 ]) scenario('test proportion: ' + name, f => {
   f.alter('tests = []', testsField);
   const base = f.baseline({ [main]: parent[0], [testFile]: parent[1] }), receipt = f.review(base, verdict, { [main]: child[0], [testFile]: child[1] }, 'Change tests');
-  if (growth) assert.ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
-  else assert.doesNotMatch(messages(receipt), /test_proportion/);
+  if (growth) ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
+  else doesNotMatch(messages(receipt), /test_proportion/);
 });
 const excessMap = testexcess => fixtureMap({ tests: [testFile], testexcess });
 const excessBase = (f, ceiling, tests) => f.baseline({ [mapFile]: excessMap(ceiling), [main]: 'one;', [testFile]: tests });
 for (const [name, value, outcome, signed] of [['unsigned raise', 4, 'fail'], ['signed raise', 4, 'pass', 1], ['ceiling', 3, 'fail', 1]])
   scenario('test excess: ' + name, f => {
-    const base = excessBase(f, undefined, 'a;b;c;');
-    const head = f.commit('Change excess', { [mapFile]: excessMap(value), [testFile]: 'a;b;c;d;e;' });
+    const base = excessBase(f, undefined, threeTests);
+    const head = f.commit('Change excess', { [mapFile]: excessMap(value), [testFile]: fiveTests });
     if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
-    assert.match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
+    match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
   });
 for (const [name, signed, outcome] of [['unsigned declaration', false, 'fail'], ['signed declaration', true, 'pass']])
   adoption('test excess: ' + name, async (f, base) => {
     const head = f.commit('Adopt policy', { [mapFile]: await seed({ testexcess: 2 }) }), owned = await ownedCharge(f.read(mapFile));
     if (signed) signBudget(f, budgetEdge(f, base, head, [['app', null, 3], ['project', null, owned], ['app', 'testexcess:0', 'testexcess:2']]));
-    assert.match(messages(f.check(outcome, base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
+    match(messages(f.check(outcome, base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
   });
 for (const [value, detail] of [['x', /invalid map fields for component app/], [2 ** 53, /invalid map fields for component app/], [-1, /unsupported map syntax/], [1.5, /unsupported map syntax/]])
   scenario('test excess: invalid value ' + JSON.stringify(value), f => {
-    assert.match(messages(f.check('unknown', undefined, { [mapFile]: excessMap(value) })), detail);
+    match(messages(f.check('unknown', undefined, { [mapFile]: excessMap(value) })), detail);
   });
 scenario('test excess: a lowered ceiling is enforced', f => {
-  const base = excessBase(f, 4, 'a;b;c;d;e;');
-  assert.match(messages(f.review(base, 'fail', { [mapFile]: excessMap(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
+  const base = excessBase(f, 4, fiveTests);
+  match(messages(f.review(base, 'fail', { [mapFile]: excessMap(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
 });
 scenario('test excess: an unchanged declaration needs no signature', f => {
-  const base = excessBase(f, 5, 'a;b;c;d;');
-  assert.doesNotMatch(messages(f.review(base, 'pass', { [main]: 'one;two;' }, 'Grow production')), /LOOSENED|REGRESSION/);
+  const base = excessBase(f, 5, fourTests);
+  doesNotMatch(messages(f.review(base, 'pass', { [main]: twoProduction }, 'Grow production')), /LOOSENED|REGRESSION/);
 });
 scenario('test proportion: a new owner starts at zero', f => {
   const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
-  assert.match(messages(f.review(base, 'fail', { [mapFile]: map + extra, 'extra/main.js': 'one;', 'extra/spec.js': 'a;b;' }, 'Add owner')), /^REGRESSION test_proportion extra 0 -> 1$/m);
+  match(messages(f.review(base, 'fail', { [mapFile]: map + extra, 'extra/main.js': 'one;', 'extra/spec.js': 'a;b;' }, 'Add owner')), /^REGRESSION test_proportion extra 0 -> 1$/m);
 });
 for (const [name, target, refused] of [['absolute', '/etc/hostname', true], ['parent escape', '../../outside', true], ['escape and return', '../../hull-return/docs/app.md', true], ['bare parent', '../..', true], ['parent inside the tree', '..', false],
   ['undecodable', Buffer.from([255]), true], ['sibling', 'app.md', false], ['climb inside the tree', 'sub/../app.md', false]]) scenario('link refusal: ' + name, f => {
   fs.symlinkSync(target, path.join(f.root, 'docs/alias'));
   const result = f.expect(refused ? 1 : 0, 'init');
-  if (refused) assert.match(result.stderr, /refuse: link leaves the tree: docs\/alias/);
+  if (refused) match(result.stderr, /refuse: link leaves the tree: docs\/alias/);
 });
 scenario('non-text blobs need a nonhandwritten binding', f => {
   f.put('docs/blob.bin', Buffer.from([0, 1]));
-  assert.match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
-  f.alter('page = "docs/project.md"', 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
+  match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
+  f.alter(projectPageField, 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
 });
 for (const [name, file, source, message] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
   ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/]])
-  scenario('refusal: ' + name, f => { f.put(file, source); assert.match(f.expect(1, 'init').stderr, message); });
+  scenario('refusal: ' + name, f => { f.put(file, source); match(f.expect(1, 'init').stderr, message); });
 scenario('a shebang selects the grammar and the charge', f => {
   const list = '["", "", ""]\n', words = '"" "" ""\n';
   for (const ext of ['cjs', 'mjs', 'jq', 'py', 'yaml', 'kt', 'kts']) f.put('src/a.' + ext, list);
@@ -751,15 +772,15 @@ scenario('a shebang selects the grammar and the charge', f => {
     'src/py': '#!/usr/bin/env python3\n' + list, 'src/jq': '#!/usr/bin/env jq\n' + list,
   });
   const exact = 54;
-  f.alter('budget = 20', 'budget = ' + exact); assert.doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
-  f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); assert.match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
+  f.alter(defaultBudget, 'budget = ' + exact); doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
+  f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
 });
 scenario('a staged rename and chmod charge like the commit', f => {
   const base = f.baseline({ 'src/tool.sh': '#!/bin/bash\necho "a b" # note\n', 'src/lib.js': 'export const a = [];\n' });
   f.git('mv', 'src/tool.sh', 'src/run'); fs.chmodSync(path.join(f.root, 'src/lib.js'), 0o755); f.git('add', '--all');
   const staged = f.check('unknown'); f.git('commit', '-qm', 'Move and chmod');
   const committed = f.check('pass', base), view = receipt => [receipt.deltas, receipt.candidate.totals, receipt.candidate.findings];
-  assert.deepEqual(view(staged), view(committed)); assert.deepEqual(committed.deltas.app, { total: 0, production: 0, tests: 0 });
+  deepEqual(view(staged), view(committed)); deepEqual(committed.deltas.app, delta());
 });
 for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
   ['entry condition', 'marked', { NODE_OPTIONS: '-C import' }], ['link', 'yaml/probe-link'], ['nested link', 'yaml/dist/compose'], ['fifo', 'yaml/probe-fifo']]) scenario('a changed dependency is refused: ' + name, f => {
@@ -772,7 +793,7 @@ for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scal
   } else if (name === 'fifo') execFileSync('mkfifo', [target]);
   else if (!env) fs.appendFileSync(target, ' ');
   const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, timeout: 5000, killSignal: 'SIGKILL', encoding: 'utf8', env: { ...process.env, ...env, NODE_PATH: modules } });
-  assert.ifError(result.error);
+  ifError(result.error);
   const pkg = file.split('/')[0], special = name.endsWith('link') || name === 'fifo';
-  assert.deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
+  deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
 });
