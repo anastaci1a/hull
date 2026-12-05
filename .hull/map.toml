@@ -12,6 +12,6 @@ config = [".hull/map.toml#components", ".hull/map.toml#components.*.role",
 deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []
-budget = 16702 # Proposed unsigned budget in tokens: the measured use with the signed testexcess edge.
+budget = 16729 # Proposed unsigned budget in tokens: the measured use with the signed testexcess edge.
 testexcess = 3784
 page = "skill/SKILL.md"
