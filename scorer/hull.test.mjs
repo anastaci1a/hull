@@ -438,12 +438,10 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   const base = f.baseline({ [mapFile]: fixtureMap({}, { budget: 1e5 }), '.hull/hull.mjs': scorerSource, 'src/tool.sh': 'x', stray: 'x\n' });
   f.git('update-ref', 'refs/remotes/origin/default/lane', f.baseline({ [mapFile]: fixtureMap({ budget: 22 }, { budget: 1e5 }), 'default-only': 'x\n' })); feature(f, base);
   f.baseline({ [mapFile]: fixtureMap({ budget: 21 }, { budget: 1e5 }), 'feature-only': 'x\n' });
-  const runner = path.join(f.root, '.git'), modules = path.join(runner, 'hull', 'node_modules');
-  fs.mkdirSync(path.dirname(modules), { recursive: true });
-  fs.symlinkSync(dependencyRoot(), modules, 'dir');
-  const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, ''), env = { ...process.env, LC_ALL: 'C', RUNNER_TEMP: runner, HULL_DEFAULT_BRANCH: 'default/lane' };
+  const shell = workflow.split('        run: |\n')[1].replace(/^ {10}/gm, '').replace(/^npm install[\s\S]*?(?=^checker=)/m, '');
+  const env = { ...process.env, LC_ALL: 'C', HULL_DEFAULT_BRANCH: 'default/lane' };
   for (const HULL_BASE of ['0'.repeat(40), base]) {
-    const result = spawnSync('bash', ['-e', '-c', 'ln -sf "$(realpath "$(command -v "${HULL_SHFMT:-shfmt}")")" .git/shfmt\nunset HULL_SHFMT\nPATH=.git:$PATH\nnpm() { :; }\n' + shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
+    const result = spawnSync('bash', ['-eo', 'pipefail', '-c', shell], { cwd: f.root, encoding: 'utf8', env: { ...env, HULL_BASE } });
     matchAll(messages(expectResult(result, 1, true)), /^LOOSENED budget requires signed review$/m, /^REGRESSION structure 1 -> 2$/m);
   }
   match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
@@ -565,6 +563,18 @@ test('cold grammar charges initialize the parser once', () => {
     Parser.init = () => { console.error('init'); return ready ??= init.call(Parser); };
     import(process.argv[1]);`, import.meta.filename], { encoding: 'utf8' });
   equal(expectResult(child, 0).stderr, 'init\n');
+});
+scenario('Bash refuses missing, tampered and directory shfmt paths', f => {
+  const base = f.baseline(), file = path.join(f.root, '.git/shfmt');
+  fs.writeFileSync(file, '#!/bin/sh\nexec "$PINNED_SHFMT" "$@"\n', { mode: 0o755 });
+  f.commit('Add Bash', { 'src/a.sh': 'echo hello\n' });
+  const rows = [file + '.missing', file, path.dirname(file)];
+  deepEqual(rows.map(HULL_SHFMT => {
+    const env = { ...process.env, PINNED_SHFMT: process.env.HULL_SHFMT, HULL_SHFMT };
+    const result = spawnSync(process.execPath, [scorer, 'check', '--base', base], { cwd: f.root, encoding: 'utf8', env });
+    ifError(result.error);
+    return [result.status, messages(JSON.parse(result.stdout))];
+  }), rows.map(() => [1, 'unpinned dependency shfmt: set HULL_SHFMT to mvdan/sh v3.12.0']));
 });
 const body = (n, line, glue) => Array.from({ length: n }, (_, i) => line(i)).join(glue), js = n => body(n, i => `console.log(${i})`, ';'), sh = n => body(n, i => `echo s${i}`, '; ');
 const b64 = s => Buffer.from(s).toString('base64'), hex = s => Buffer.from(s).toString('hex');
@@ -795,5 +805,5 @@ for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scal
   const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, timeout: 5000, killSignal: 'SIGKILL', encoding: 'utf8', env: { ...process.env, ...env, NODE_PATH: modules } });
   ifError(result.error);
   const pkg = file.split('/')[0], special = name.endsWith('link') || name === 'fifo';
-  deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
+  deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + ': install it as Hull template/hull.yml does' + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
 });

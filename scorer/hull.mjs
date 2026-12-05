@@ -20,8 +20,9 @@ prettier/plugins/babel.js 5de15e08a4d2d0897d64b8895d0fc1c3c11ed0cf454d6edfcdeda5
 tree-sitter-jq/tree-sitter-jq.wasm 92a48381f8be8393d9b26e300a6541b4b8772f34be5b7c5432ecec55180b0722`.split('\n').map(row => row.split(' ')));
 // A pin digests the installed package holding its entry, and the entry its spec selects; a link inside it is refused.
 const pinned = spec => once(spec, () => {
-  const name = spec.match(/^(@[^/]+\/)?[^/]+/)[0], refusal = 'unpinned dependency ' + spec;
+  const name = spec.match(/^(@[^/]+\/)?[^/]+/)[0], refusal = 'unpinned dependency ' + spec + ': install it as Hull template/hull.yml does';
   const installed = need.resolve.paths(spec).map(base => path.join(base, name)).find(file => fs.existsSync(file));
+  assert(installed && fs.existsSync(path.join(installed, spec.slice(name.length + 1))), refusal);
   const root = fs.realpathSync(installed);
   const files = [], dirs = [''];
   for (const dir of dirs) {
@@ -266,8 +267,12 @@ const after = (sorted, at) => {
 const covers = (merged, start, end) => { const found = after(merged, start); return found > 0 && start < merged[found - 1][1] && end <= merged[found - 1][1]; };
 // Bash: shfmt's tree names the words, so quoting and escaping cannot move a word boundary. Tree-sitter's named leaves cover the rest.
 function bashCharge(source, root) {
-  const shfmt = process.env.HULL_SHFMT ?? 'shfmt', run = args => execFileSync(shfmt, args, { input: Buffer.from(source), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  assert.equal(execFileSync(shfmt, ['--version'], { encoding: 'utf8' }).trim(), 'v3.12.0', 'unpinned dependency shfmt');
+  const shfmt = once('shfmt', () => {
+    const file = process.env.HULL_SHFMT;
+    assert(file && fs.statSync(file, { throwIfNoEntry: false })?.isFile() && 'c31548693de6584e6164b7ed5fbb7b4a083f2d937ca94b4e0ddf59aa461a85e4 d903802e0ce3ecbc82b98512f55ba370b0d37a93f3f78de394f5b657052b33dd 6b67da16834a215cc8c565bfbcfaa0303809456d8cafad28cb2eeea35a88904d d9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea a93c1ed5be25ce9dd0fd62c4cf0af7453740d234725877b973e6c6a8c7598500 5f3fe3fa6a9f766e6a182ba79a94bef8afedafc57db0b1ad32b0f67fae971ba4 92c1ef0af344a10f2cefe3ce4bc6793ae8b3719ac08fc01802bbd8eae105e534 c8bda517ba1c640ce4a715c0fa665439ddbe4357ba5e9b77b0e51e70e2b9c94b'.includes(digestOf({ bytes: fs.readFileSync(file) })), 'unpinned dependency shfmt: set HULL_SHFMT to mvdan/sh v3.12.0');
+    return path.resolve(file);
+  });
+  const run = args => execFileSync(shfmt, args, { input: Buffer.from(source), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   const offsets = new Map([[0, 0]]);
   let utf16 = 0, bytes = 0;
   for (const character of source) { utf16 += character.length; bytes += Buffer.byteLength(character); offsets.set(bytes, utf16); }
