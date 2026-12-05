@@ -199,6 +199,9 @@ for (const [name, source, count, fault, activated] of [...syntax, ...resolution]
   if (name === 'gitlink endpoint') {
     fs.mkdirSync(path.join(f.root, 'docs/gitlink')); f.index('160000', base, 'docs/gitlink');
     base = f.commit('Track gitlink');
+    const { deltas, diagnostics } = f.check('fail', base + '^');
+    assert.deepEqual(deltas, { app: { total: 0, production: 0, tests: 0 }, project: { total: 3, production: 0, tests: 0 } });
+    assert.deepEqual(diagnostics.filter(line => line.startsWith('LOOSENED ')), ['LOOSENED gitlink docs/gitlink']);
   }
   const counterpart = activated ?? (count && !fault && !source.startsWith('---\n') ? source : null);
   const edits = { [from]: (source.startsWith('---\n') ? source : title + '\n' + source), ...(counterpart && { [readme]: (metadata('note: |-\n' + counterpart.replace(/^/gm, '  ') + '\n')) }) };
@@ -740,10 +743,6 @@ scenario('a staged rename and chmod charge like the commit', f => {
   const staged = f.check('unknown'); f.git('commit', '-qm', 'Move and chmod');
   const committed = f.check('pass', base), view = receipt => [receipt.deltas, receipt.candidate.totals, receipt.candidate.findings];
   assert.deepEqual(view(staged), view(committed)); assert.deepEqual(committed.deltas.app, { total: 0, production: 0, tests: 0 });
-});
-scenario('an owned gitlink costs its object name', f => {
-  const base = f.baseline(); f.index('160000', base, 'src/sub'); f.git('commit', '-qm', 'Add gitlink');
-  assert.deepEqual(f.check('pass', base).deltas.app, { total: 3, production: 0, tests: 0 });
 });
 for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
   ['entry condition', 'marked', { NODE_OPTIONS: '-C import' }], ['link', 'yaml/probe-link'], ['nested link', 'yaml/dist/compose'], ['fifo', 'yaml/probe-fifo']]) scenario('a changed dependency is refused: ' + name, f => {

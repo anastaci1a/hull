@@ -14,6 +14,8 @@ Give each Git file, kebab-case role, full command and qualified config key one o
 
 Charge owned tokens by default: each text costs the larger of its words and its code points divided by 16, and a file with a pinned grammar charges its named leaves, so layout and quoting never move a charge. Tracked links and every blob must be text inside the tree.
 
+An inherited gitlink pin delegates content review to the child repository.
+
 Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero.
 
 In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.

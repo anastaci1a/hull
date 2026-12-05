@@ -731,6 +731,7 @@ async function main(verb, tail, receipt) {
     if (cap !== undefined && production > cap) fail('LOOSENED production budget contract ' + name);
     else if (adoption && spare < 0) fail('ADOPTION charge exceeds budget ' + name);
   }
+  for (const file of receipt.paths) if (files.get(file)?.gitlink && !before.get(file)?.gitlink) fail('LOOSENED gitlink ' + file);
   const mapOnly = receipt.base.map !== candidate.map &&
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
