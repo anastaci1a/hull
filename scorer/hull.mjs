@@ -50,11 +50,12 @@ const slug = text => text.toLowerCase().replace(/<[^>]*>/g, '').replace(/\[([^\]
   .replace(/[^\p{L}\p{N}_\-\s]/gu, '').replace(/ /g, '-');
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }), forbidden = /[\p{Cc}\\]/u;
 const markdownPage = file => /\.(md|markdown|mdown|mkd|mkdn|mkdown)$/i.test(file);
-const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml', noMap = { components: Object.create(null), declaredProduction: [] };
+const scoreFile = '.hull/score.json', mapFile = '.hull/map.toml', noMap = { components: Object.create(null), declaredProduction: [], freshness: {} };
 const boundaryFields = ['commands', 'config', 'deps', 'public', 'uses'];
 const quoted = /"(?:[^"\\\n]|\\(?:["\\bfnrt]|u[0-9a-fA-F]{4}))*"/.source;
 const section = '\\[components\\.([a-z][a-z0-9_-]*)\\]', assignment = '([a-z]+)[ \\t]*=[ \\t]*(' + quoted + '|\\[(?:' + quoted + '|[\\s,])*\\]|\\d+)';
-const mapRow = new RegExp('^(?:' + section + '|' + assignment + ')[ \\t]*(?:\\n|$)');
+const mapRow = new RegExp('^(?:' + section + '|(\\[freshness\\])|' + assignment + ')[ \\t]*(?:\\n|$)');
+const freshRow = new RegExp('^([^\\S\\n]*(' + quoted + ')[ \\t]*=[ \\t]*\\[[ \\t]*")([a-f0-9]{64}|)("(?:[ \\t]*,[ \\t]*' + quoted + ')+[ \\t]*,?[ \\t]*\\])[^\\S\\r\\n]*(?:#[^\\r\\n]*)?(?=\\r?$)');
 const textList = (value, accepts = Boolean) => Array.isArray(value) && value.every(item =>
   typeof item === 'string' && item.trim() === item && item.length > 0 && !/[\x00-\x1f]/.test(item) && accepts(item));
 const count = value => Number.isSafeInteger(value) && value >= 0;
@@ -64,15 +65,29 @@ const pattern = value => relative(value) && value.split('/').every((piece, index
 function parseMap(source, files, migration) {
   let input = source.replace(/\r\n/g, '\n').replace(/"(?:[^"\\\n]|\\.)*"|#[^\n]*/g, token => token.startsWith('#') ? '' : token).trim();
   const components = Object.create(null), top = Object.create(null);
-  let table = top;
+  let table = top, freshness;
   while (input) {
-    const [match, name, key, value] = mapRow.exec(input) ?? [];
-    assert(match, 'unsupported map syntax near ' + JSON.stringify(input.split('\n')[0]));
-    if (name && Object.hasOwn(components, name)) throw new Error('duplicate component ' + name);
-    if (key && Object.hasOwn(table, key)) throw new Error('duplicate map key ' + key);
-    if (name) table = components[name] = Object.create(null);
-    else table[key] = JSON.parse(value.replace(/,\s*\]$/, ']'));
-    input = input.slice(match.length).trimStart();
+    const row = table === freshness && freshRow.exec(input.split('\n', 1)[0]);
+    const [match, name, header, key, value] = row ? [] : mapRow.exec(input) ?? [];
+    assert(row || match, 'unsupported map syntax near ' + JSON.stringify(input.split('\n', 1)[0]));
+    if (row) {
+      const [, , quotedPage, digest, tail] = row;
+      const page = JSON.parse(quotedPage), entry = JSON.parse('["' + digest + tail.replace(/,\s*\]$/, ']'));
+      assert(markdownPage(page) && !Object.hasOwn(table, page) &&
+        entry.slice(1).every(file => file !== page && file !== mapFile), 'invalid freshness row ' + page);
+      table[page] = entry;
+    } else if (header) {
+      assert(!freshness, 'duplicate freshness table');
+      table = freshness = Object.create(null);
+    } else if (name) {
+      assert(!Object.hasOwn(components, name), 'duplicate component ' + name);
+      table = components[name] = Object.create(null);
+    } else {
+      assert(table !== freshness, 'expected a quoted freshness row');
+      assert(!Object.hasOwn(table, key), 'duplicate map key ' + key);
+      table[key] = JSON.parse(value.replace(/,\s*\]$/, ']'));
+    }
+    input = input.slice((row?.[0] ?? match).length).trimStart();
   }
   assert(Object.keys(top).every(key => key === 'docs' && textList(top.docs, pattern)), 'invalid legacy docs declaration');
   assert(Object.keys(components).length, 'map needs at least one component');
@@ -95,7 +110,7 @@ function parseMap(source, files, migration) {
     for (const key of ['deps', 'public', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
     if (component.uses) component.uses = new Map(component.uses.map(token => [token, null]));
   }
-  return { components, declaredProduction };
+  return { components, declaredProduction, freshness: freshness ?? {} };
 }
 function pathsAgree(left, right, relation = 'contains') {
   const a = left.split('/'), b = right.split('/');
@@ -493,8 +508,8 @@ function references(source, body, whole) {
   return refs;
 }
 function splitPage(source) {
-  const header = /^(---\r?\n)([\s\S]*?)^(---(?:\r?\n|$))/m.exec(source), [full = '', open, meta = '', close] = header?.index === 0 ? header : [];
-  return { open, meta, close, body: source.slice(full.length) };
+  const header = /^---\r?\n[\s\S]*?^---(?:\r?\n|$)/m.exec(source);
+  return header?.index === 0 ? source.slice(header[0].length) : source;
 }
 function resolve(files, dirs, target, materialize) {
   const parts = target.split('/').reverse();
@@ -515,25 +530,16 @@ function resolve(files, dirs, target, materialize) {
   }
   return files.get(at)?.bytes && at;
 }
-function freshness(files, file, meta) {
-  const rows = meta.split(/(?<=\n)/), keys = Map.groupBy(rows.keys(), index => /^(hull_files|hull_hash)[ \t]*:/.exec(rows[index])?.[1]);
-  const [index, ...extra] = keys.get('hull_files') ?? [], hashes = keys.get('hull_hash') ?? [], inputs = [];
-  if (index === undefined) return null;
-  assert(!extra.length && hashes.length <= 1 && /^hull_files:[ \t]*\r?\n$/.test(rows[index]),
-    'expected one hull_files block list and at most one hull_hash');
-  for (const row of rows.slice(index + 1)) {
-    if (/^\s*(?:#|$)/.test(row)) continue;
-    if (/^(?!\s|-(?:\s|$)).+?:(?:\s|$)/.test(row)) break;
-    const item = /^ *-[ \t]+(.+?)\s*$/.exec(row);
-    assert(item, 'expected a file path on each hull_files list row');
-    inputs.push(item[1].startsWith('"') ? JSON.parse(item[1]) : item[1]);
-  }
-  assert(inputs.length, 'hull_files requires at least one path');
-  const described = [...new Set(inputs)].sort().map(input => [input, files.get(input)]);
-  for (const [input, entry] of described) assert(relative(input) && input !== file && entry?.bytes, 'invalid or missing described file ' + input);
-  return { line: 'hull_hash: ' + setDigest(described), rows, index: hashes[0] ?? rows.length };
+const freshnessInputs = row => [...new Set(row.slice(1))].sort();
+function freshness(files, rows, page, row) {
+  regularFile(page, files.get(page)?.bytes);
+  return setDigest(freshnessInputs(row).flatMap(file => {
+    const entry = files.get(file), child = rows[file];
+    regularFile(file, entry?.bytes);
+    return child ? [[file, entry], [file + '\0', { bytes: child[0] }]] : [[file, entry]];
+  }));
 }
-function documentation(files, entries, ownersOf, add, root, projection) {
+function documentation(files, entries, ownersOf, add, root, projection, rows) {
   const claims = new Set(entries.map(([, component]) => component.page)), cache = new Map(), dirs = new Set(['.']), written = new Set();
   for (const [name, { page }] of entries) if (!files.get(page)?.bytes) add('missing_page', name, page, [name]);
   for (const file of files.keys()) for (let dir = path.posix.dirname(file); !dirs.has(dir); dir = path.posix.dirname(dir)) dirs.add(dir);
@@ -550,10 +556,10 @@ function documentation(files, entries, ownersOf, add, root, projection) {
     .flatMap(([id, group]) => group.map((_, i) => i ? id + '-' + i : id)));
   function readPage(file) {
     if (cache.has(file)) return cache.get(file);
-    const source = utf8.decode(files.get(file).bytes), { meta, body } = splitPage(source);
+    const source = utf8.decode(files.get(file).bytes), body = splitPage(source);
     const tokens = markdown.lexer(body), whole = source === body ? tokens : markdown.lexer(source);
     const headings = headingsOf(tokens), visible = ids(headings), anchors = whole === tokens ? visible : visible.intersection(ids(headingsOf(whole)));
-    return cache.set(file, { meta, body, tokens, headings, anchors, refs: references(source, tokens, whole) }).get(file);
+    return cache.set(file, { body, tokens, headings, anchors, refs: references(source, tokens, whole) }).get(file);
   }
   for (const file of union(dirs, files).values().filter(markdownPage)) {
     const broken = detail => add('link', file, detail);
@@ -561,7 +567,7 @@ function documentation(files, entries, ownersOf, add, root, projection) {
     if (!claims.has(file) && !ownersOf(file).length) add('orphan_page', file);
     let page;
     try { page = readPage(file); } catch (error) { broken(error.message); continue; }
-    const { meta, body, tokens, headings, refs } = page;
+    const { body, tokens, headings, refs } = page;
     const content = body.replace(/\r\n/g, '\n').replace(/<!--[\s\S]*?-->/g, '');
     prose(content, content === body ? tokens : null, detail => add('prose', file, detail));
     if (headings.filter(h => h.depth === 1).length !== 1) add('prose', file, 'expected one H1');
@@ -584,13 +590,12 @@ function documentation(files, entries, ownersOf, add, root, projection) {
         if (hash && markdownPage(target) && !anchors.has(hash)) throw new Error('missing fragment');
       } catch (error) { broken((error.code ?? error.message) + ' ' + href); }
     }
-    try {
-      const stamp = freshness(files, file, meta);
-      if (stamp && stamp.rows[stamp.index]?.trimEnd() !== stamp.line) add('stale_page', file, 'missing or mismatched hull_hash');
-    } catch (error) { add('stale_page', file, error.message); }
   }
+  for (const [page, row] of Object.entries(rows)) try {
+    if (freshness(files, rows, page, row) !== row[0]) add('stale_page', page, 'missing or mismatched freshness digest');
+  } catch (error) { add('stale_page', page, error.message); }
 }
-function checkLoosening(before, after, fail) {
+function checkLoosening(before, after, fail, files, moved) {
   const prior = Object.values(before.components), priorPaths = prior.flatMap(component => component.paths);
   function checkCoverage(globs, baseline, message) {
     for (const glob of globs) if (addsCoverage(baseline, glob)) fail(message + glob);
@@ -605,6 +610,24 @@ function checkLoosening(before, after, fail) {
     for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) fail(name + ' adds nonhandwritten path ' + file);
     checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
   }
+  const renamed = new Map([...moved].map(([next, old]) => [old, next]));
+  const surviving = file => files.has(file) ? file : renamed.get(file);
+  const retired = [];
+  for (const page of Object.keys(before.freshness).sort()) {
+    const next = surviving(page);
+    if (!next) continue;
+    const row = after.freshness[next];
+    if (!row) {
+      retired.push(['freshness', page, null, null]);
+      continue;
+    }
+    const inputs = new Set(row.slice(1));
+    for (const file of freshnessInputs(before.freshness[page])) {
+      const at = surviving(file);
+      if (at && !inputs.has(at)) retired.push(['freshness', page, file, null]);
+    }
+  }
+  return retired;
 }
 function moves(before, after) {
   const uniqueChanges = (files, other) => Map.groupBy(files.keys(), file => contentId(files.get(file))).entries()
@@ -630,7 +653,7 @@ function measure(files, map, facts, repo, projection, moved = new Map(), record)
   Object.assign(facts, { totals, findings, useCoverage: { basis: 'declared', uncheckedCallerInventories: entries.length } });
   let temporary;
   const root = () => projection ? temporary ??= fs.mkdtempSync(path.join(repo, '.hull-links-')) : repo;
-  try { documentation(files, entries, ownersOf, report('docs'), root, projection); }
+  try { documentation(files, entries, ownersOf, report('docs'), root, projection, map.freshness); }
   finally { if (temporary) fs.rmSync(temporary, { recursive: true, force: true }); }
   return components;
 }
@@ -643,14 +666,16 @@ function atomicWrite(file, content) {
     fs.renameSync(temp, file);
   } finally { fs.rmSync(temp, { force: true }); }
 }
-function stampPages(root, files, requested) {
-  requested.map(file => {
-    if (!markdownPage(file) || !files.get(file)?.bytes) throw new Error('expected a maintained Markdown page: ' + file);
-    const { open, meta, close, body } = splitPage(text(files, file));
-    const stamp = freshness(files, file, meta);
-    stamp.rows[stamp.index] = stamp.line + (open.endsWith('\r\n') ? '\r\n' : '\n');
-    return [path.join(root, file), open + stamp.rows.join('') + close + body];
-  }).forEach(([file, content]) => atomicWrite(file, content));
+function stampPages(destination, files, rows, requested) {
+  const digests = new Map(requested.map(page => {
+    assert(Object.hasOwn(rows, page), 'expected a maintained Markdown page: ' + page);
+    return [page, freshness(files, rows, page, rows[page])];
+  }));
+  const input = utf8.decode(files.get(mapFile).bytes);
+  atomicWrite(destination, input.replace(/[^\n]+/g, line => line.replace(freshRow, (row, prefix, key, digest) => {
+    const next = digests.get(JSON.parse(key));
+    return next ? prefix + next + row.slice(prefix.length + digest.length) : row;
+  })));
 }
 async function main(verb, tail, receipt) {
   const options = new Map(), pages = [], tokens = tail.values();
@@ -688,10 +713,11 @@ async function main(verb, tail, receipt) {
   // Init records score findings. A malformed map fails validation before the baseline write.
   if (alternate) regularFile(stateMap, fs.lstatSync(stateMap).isFile());
   const map = parseMap(alternate ? fs.readFileSync(stateMap, 'utf8') : text(files, mapFile), files);
-  if (verb === 'stamp') return stampPages(repo, files, pages);
+  if (verb === 'stamp') return stampPages(stateMap, files, map.freshness, pages);
   const adoption = !before?.has(mapFile);
   await price(files, map.components);
-  const current = measure(files, map, candidate, repo, Boolean(tree), adoption ? undefined : moves(before, files), record);
+  const moved = adoption ? undefined : moves(before, files);
+  const current = measure(files, map, candidate, repo, Boolean(tree), moved, record);
   const priorMap = adoption ? noMap : parseMap(text(before, mapFile), before, map.components);
   if (before && adoption) {
     assert.equal(git(repo, ['rev-parse', '--is-shallow-repository']).trim(), 'false', 'incomplete target history');
@@ -714,14 +740,16 @@ async function main(verb, tail, receipt) {
   let verdict = 'pass';
   const fail = message => { record(message); verdict = 'fail'; };
   const policy = component => component?.budget ?? (component ? 'production:' + component.productionbudget : null);
-  const changes = Object.keys(receipt.deltas).map(name => [name, policy(priorMap.components[name]), policy(map.components[name])])
+  const budgets = Object.keys(receipt.deltas).map(name => [name, policy(priorMap.components[name]), policy(map.components[name])])
     .filter(([, old, next]) => old !== next);
   const excess = name => Math.max((previous.get(name)?.tests ?? 0) - (previous.get(name)?.production ?? 0), 0);
   const limit = (name, component) => component?.testexcess ?? excess(name);
   for (const name of current.keys()) {
     const was = limit(name, priorMap.components[name]), next = map.components[name].testexcess;
-    if (next > was) changes.push([name, 'testexcess:' + was, 'testexcess:' + next]);
+    if (next > was) budgets.push([name, 'testexcess:' + was, 'testexcess:' + next]);
   }
+  const retired = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
+  const changes = budgets.concat(retired);
   if (changes.length) {
     const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
     const tag = 'hull-budget/' + target + '/' + head;
@@ -730,7 +758,11 @@ async function main(verb, tail, receipt) {
     const prefix = JSON.stringify(edge) + ' ', key = process.env.HULL_REVIEW_KEY;
     if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
       verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
-    else if (!adoption || current.values().some(owner => owner.spare) || changes.some(([, , next]) => String(next).startsWith('testexcess:'))) fail('LOOSENED budget requires signed review');
+    else {
+      if (budgets.length && (!adoption || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
+        fail('LOOSENED budget requires signed review');
+      for (const [, page, input] of retired) fail('LOOSENED drops freshness ' + (input === null ? 'row ' + page : 'input ' + page + ' ' + input));
+    }
   }
   for (const [name, { production, tests, spare }] of current) {
     const allowed = map.components[name].testexcess ?? excess(name);
@@ -744,7 +776,6 @@ async function main(verb, tail, receipt) {
   const mapOnly = receipt.base.map !== candidate.map &&
     !receipt.paths.some(file => file !== mapFile && file !== scoreFile &&
       matches(priorMap.declaredProduction, file) && contentId(before.get(file)) !== contentId(files.get(file)));
-  if (!adoption) checkLoosening(priorMap, map, message => fail('LOOSENED ' + message));
   if (mapOnly) for (const [caller, { uses }] of Object.entries(priorMap.components))
     for (const [token, owner] of uses ?? []) if (owner && map.components[caller]?.uses?.get(token) !== owner)
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));

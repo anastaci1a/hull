@@ -22,8 +22,12 @@ In an owner's nonhandwritten list, name reviewed regular generated or vendor fil
 
 List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review dynamic uses too. Receipts count all caller inventories as unchecked. Empty uses lists declare zero uses. Missing lists leave reach-ins unknown. Map-only edits must preserve each existing caller, token and resolved owner.
 
-For freshness, use a root-relative hull_files block list in front matter, quote YAML punctuation, and run stamp PAGE to update hull_hash. Check compares the checkout with HEAD. Check --base REF compares the integrated tree with REF. CI checks the PR merge against its target, or pushes against the previous commit or default branch merge base.
+In the map’s [freshness] table, give each quoted page path an array with an empty digest followed by input paths. Run stamp PAGE, children first in separate invocations. Check compares the checkout with HEAD, or the integrated tree with --base REF.
+
+CI checks the PR merge against its target, or pushes against the previous commit or default branch merge base.
 
 Before changing code, inventory repeated logic, implement it once and use it everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Counts must never increase. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Run init to record the score.
 
-Every budget edit needs review. Productionbudget is a strict production ceiling. Raising testexcess, the test-over-production ceiling, needs the same review. The trusted gate pins the project reviewer’s Ed25519 public PEM in HULL_REVIEW_KEY. Sign the emitted budget object as compact JSON, a space and the reason. Annotate tag hull-budget/PARENT/CANDIDATE on CANDIDATE with BASE64_SIGNATURE JSON REASON. Other loosening remains blocked.
+Budget edits and freshness retirements need signed review.
+
+Productionbudget is a strict production ceiling. Raising testexcess, the test-over-production ceiling, needs the same review. The trusted gate pins the project reviewer’s Ed25519 public PEM in HULL_REVIEW_KEY. Sign the emitted budget object as compact JSON, a space and the reason. Annotate tag hull-budget/PARENT/CANDIDATE on CANDIDATE with BASE64_SIGNATURE JSON REASON. Other loosening remains blocked.

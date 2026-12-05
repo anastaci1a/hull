@@ -43,7 +43,10 @@ function signBudget(f, budget, valid = true) {
 const delta = (total = 0, production = 0, tests = 0) => ({ total, production, tests });
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 }, coverage = uncheckedCallerInventories => ({ basis: 'declared', uncheckedCallerInventories });
 const three = 'one\ntwo\nthree\n';
-const declaration = '---\nhull_files:\n  - src/main.js\n---\n', spacedDeclaration = declaration.replace('\n---', '\n\n  - src/second.js\n---');
+const guide = 'docs/guide.md', manual = 'docs/manual.md', inert = 'src/LICENSE';
+const fresh = (...rows) => '\n[freshness]\n' + rows.join('\n') + '\n';
+const row = (page, ...inputs) => field(JSON.stringify(page), ['', ...inputs]);
+const stamp = (f, ...pages) => f.expect(0, 'stamp', ...pages);
 const importFault = ([operation, target, error], projected) => ['--import', 'data:text/javascript,' + encodeURIComponent(`
   import fs from 'node:fs';
   const [method, member] = ${JSON.stringify(operation.split('.'))}, owner = member ? fs[method] : fs, key = member ?? method, original = owner[key];
@@ -151,7 +154,7 @@ const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), '
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(appPage, declaration + appBody), 'stale_page'], ['missing declared file', put(appPage, declaration.replace(main, 'src/missing.js') + appBody), 'stale_page'], ['malformed freshness list', put(appPage, declaration.replace('  - ', '  ') + appBody), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter(projectPageField, 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
+  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(mapFile, map + fresh(row(appPage, main))), 'stale_page'], ['missing declared file', put(mapFile, map + fresh(row(appPage, 'src/missing.js'))), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter(projectPageField, 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -163,40 +166,117 @@ for (const [category, rows] of Object.entries(findings)) for (const [name, chang
     deepEqual([emitted, recorded, Object.values(identities).reduce((sum, count) => sum + count, 0)], [expected, score, expected.length]);
     if (unverified) equal(f.check(1).candidate.totals.reachIns, null);
   });
-for (const [name, change, inputs = declaration, detail = 'missing or mismatched hull_hash'] of [
-  ['source bytes', put(main, 'changed\n')], ['declared path', f => f.alter(main, 'src/alias.js', appPage, { 'src/alias.js': f.read(main) })], ['source after a blank line', put('src/second.js', 'changed\n'), spacedDeclaration], ['missing source named after a blank line', put('src/second.js', null), spacedDeclaration, 'invalid or missing described file src/second.js'],
-  ['comment before input', put(main, 'changed\n'), declaration.replace('  -', '  # generated inputs\n  -')], ['malformed list row after a blank line', f => f.alter('  - src/second.js', 'src/second.js', appPage), spacedDeclaration, 'expected a file path on each hull_files list row'],
-]) scenario('stamp checks a change in ' + name, f => {
-  if (inputs === spacedDeclaration) f.put('src/second.js', 'second\n');
-  const original = (inputs + appBody).replaceAll('\n', '\r\n'); f.put(appPage, original); f.expect(0, 'stamp', appPage, '--root', 'src');
-  const stampedBytes = f.read(appPage), hash = /^hull_hash: [a-f0-9]{64}\r\n/m;
-  deepEqual([hash.test(stampedBytes), stampedBytes.replace(hash, '')], [true, original]);
-  f.baseline(); f.check('pass'); change(f);
-  const output = messages(f.check(1));
-  matchAll(output, /^docs\/stale_page /m, /^REGRESSION docs 0 -> 1$/m);
-  ok(output.includes(detail), output);
+scenario('freshness: source and child digest changes', f => {
+  f.edit({ [inert]: 'original\n', [mapFile]: map + fresh(row(appPage, main, projectPage), row(projectPage, inert)) });
+  equal(f.check(1).candidate.totals.docs, 2);
+  stamp(f, projectPage, appPage);
+  equal(f.check(1).candidate.findings[linkKey(appPage, 'stale_page')], 1);
+  stamp(f, appPage);
+  f.baseline(); f.check('pass');
+  const stale = () => equal(f.check(1).candidate.findings[linkKey(appPage, 'stale_page')], 1);
+  const original = f.read(main), next = 'src/moved.js';
+  f.put(main, 'changed\n'); stale();
+  f.put(main, null); stale();
+  f.alter(main, next, mapFile, { [next]: original }); stale();
+  f.git('reset', '--hard', 'HEAD'); f.put(next, null);
+  f.put(inert, 'changed\n'); stamp(f, projectPage); stale();
 });
-for (const [name, input, target = appPage, attempts = 1, linked] of [
-  ['unmapped page', null, 'not-maintained.md'], ['page without a declaration'], ['missing input', 'src/missing.js'], ['input outside the project', '../main.js'], ['second list', 'src/main.js\nhull_files:\n  - src/main.js'], ['two hashes', 'src/main.js\nhull_hash: a\nhull_hash: b'], ['self-listing page', appPage, appPage, 2],
-  ['non-Markdown file', main, 'src/notes.txt'], ['backslash input', 'src/win\\note.txt'],
-  ['page through a symlinked directory', main, appPage, 1, true],
-]) scenario('stamp refuses ' + name, (f, t) => {
-  if (name === 'backslash input') f.put(input, 'one');
-  if (input) f.put(target, declaration.replace(main, input) + '# App\n');
-  if (linked) {
-    const docs = path.join(f.root, 'docs'), outside = f.root + '-docs'; t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
+scenario('freshness: atomic map write, same digest for reordered inputs', f => {
+  const original = (map + fresh(row(appPage, main, inert) + ' # first', row(projectPage, main, inert) + ' # second')).replaceAll('\n', '\r\n');
+  const file = path.join(f.root, mapFile), mode = 0o640;
+  f.edit({ [inert]: 'inert\n', [mapFile]: original }); fs.chmodSync(file, mode);
+  f.expect(1, 'stamp', appPage, guide); equal(f.read(mapFile), original);
+  f.expect(0, 'stamp', appPage, '--root', 'src');
+  const stamped = f.read(mapFile), digest = /"([a-f0-9]{64})"/.exec(stamped)[1];
+  deepEqual([stamped.replace(digest, ''), fs.statSync(file).mode & 0o777, f.read(appPage)], [original, mode, appBody]);
+  stamp(f, appPage); equal(f.read(mapFile), stamped);
+  f.alter(row(projectPage, main, inert), row(projectPage, inert, main, inert));
+  stamp(f, projectPage); equal(f.read(mapFile).split(digest).length, 3);
+});
+const appRow = row(appPage, main);
+for (const [name, suffix, prepare, page = appPage] of [
+  ['undeclared page', row(projectPage, main)],
+  ['missing page', row(guide, main), null, guide],
+  ...['src/missing.js', appPage, mapFile].map(input => [input, row(appPage, input)]),
+  ['non-Markdown key', row(main, inert), null, main],
+  ['no input', row(appPage)],
+  ['multiline row', appRow.replace(', ', ',\n')],
+  ['nonliteral digest', appRow.replace('""', '"\\u0061"')],
+  ['duplicate table', appRow + fresh(row(projectPage, main)), null, projectPage],
+  ['duplicate decoded key', appRow + '\n' + appRow.replace('app.md', 'app\\u002emd')],
+  ['symlink input', row(appPage, inert), f => fs.symlinkSync('main.js', path.join(f.root, inert))],
+  ['page through a symlinked directory', appRow, (f, t) => {
+    const docs = path.join(f.root, 'docs'), outside = f.root + '-docs';
+    t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
     f.commit('Track pages'); fs.renameSync(docs, outside); fs.symlinkSync(outside, docs);
-  }
-  const bytes = () => fs.readFileSync(path.join(f.root, input ? target : appPage)), before = bytes();
-  for (let attempt = 0; attempt < attempts; attempt++) { f.expect(1, 'stamp', target); deepEqual(bytes(), before); }
+  }],
+]) scenario('stamp refuses ' + name, (f, t) => {
+  const policy = map + fresh(suffix);
+  prepare?.(f, t); f.put(mapFile, policy); f.expect(1, 'stamp', page);
+  equal(f.read(mapFile), policy);
 });
 const appPaths = '["src/**"]', future = component('future', { paths: ['future/**'], page: appPage });
 const mapEdit = (before, after) => [map, map.replace(before, after)], recursive = before => mapEdit(appPaths, before).reverse();
 const privateUse = { uses: ['name:project.write'] }, publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
+const drop = 'LOOSENED drops freshness ', dropped = drop + 'row ' + guide, swapped = drop + 'input ' + guide + ' ' + main;
+for (const [name, page, input, expected, edits, stale, signed] of [
+  ['fresh row drop', guide, null, dropped, {}, false, true],
+  ['stale row drop with production edit', guide, null, dropped, { [main]: 'changed\n' }, true],
+  ['kept page, swapped input', guide, inert, swapped, {}, false, true],
+  ['moved input, dropped', guide, inert, swapped, { [main]: null, 'src/moved.js': 'const enabled = true;\n' }],
+  ['renamed input', guide, inert, null, { [main]: null, [inert]: 'const enabled = true;\n' }],
+  ['renamed page, row drop', manual, null, dropped],
+  ['renamed page and row', manual, main],
+  ['renamed page, swapped input', manual, inert, swapped],
+  ['edited rename, row drop', manual, null, null, { [manual]: '# Edited guide\n' }],
+  ['deleted page, retained row', null, main, 'stale_page'],
+  ['two drops and wider paths', guide, null, dropped, {}, false, 'mixed'],
+]) scenario('freshness policy: ' + name, f => {
+  const prose = '# Guide\n', mixed = signed === 'mixed', pages = mixed ? [guide, projectPage] : [guide];
+  f.edit({ [guide]: prose, [inert]: 'license\n', [mapFile]: map + fresh(...pages.map(file => row(file, main))) });
+  if (!stale) stamp(f, ...pages);
+  const base = f.baseline();
+  if (page !== guide) f.edit({ [guide]: null, ...(page && { [page]: prose }) });
+  const policy = mixed ? map.replace(appPaths, '["**"]') : map;
+  f.edit({ [mapFile]: policy + (input ? fresh(row(page ?? guide, input)) : ''), ...edits });
+  if (page && input) stamp(f, page);
+  const drops = mixed ? [expected, drop + 'row ' + projectPage] : expected?.startsWith(drop) ? [expected] : [];
+  const check = (outcome, ref) => {
+    const result = f.check(outcome, ref);
+    deepEqual(result.diagnostics.filter(line => line.startsWith(drop)), drops);
+    equal(result.candidate.findings[linkKey(guide, 'stale_page')], expected === 'stale_page' ? 1 : undefined);
+    equal(result.base.totals.docs, Number(Boolean(stale)));
+    return result;
+  };
+  check(expected ? 1 : 'unknown');
+  const head = f.commit('Edit freshness policy');
+  f.edit({ [guide]: prose, [main]: 'dirty\n', [mapFile]: map });
+  const receipt = check(expected ? 'fail' : 'pass', base);
+  if (!signed) return;
+  const changes = pages.map(file => ['freshness', file, input ? main : null, null]), edge = budgetEdge(f, base, head, changes);
+  deepEqual(receipt.budget, edge);
+  for (const wrong of [{ ...edge, tree: receipt.base.tree }, { ...edge, changes: [['app', 20, 21]] }, { ...edge, changes: changes.slice(1) }]) {
+    signBudget(f, wrong); check('fail', base);
+  }
+  signBudget(f, edge);
+  const approved = messages(f.check(mixed ? 'fail' : 'pass', base));
+  doesNotMatch(approved, /^LOOSENED drops freshness /m);
+  if (mixed) match(approved, /^LOOSENED app adds path \*\*$/m);
+});
+scenario('freshness policy: stamp-only map', f => {
+  const policy = fixtureMap(privateUse), base = f.baseline({ [mapFile]: policy + fresh(row(appPage, main)) });
+  stamp(f, appPage); f.commit('Stamp only');
+  const { paths, base: before, candidate } = f.check('pass', base);
+  deepEqual([paths, before.totals.docs, candidate.totals.docs, before.totals.reachIns, candidate.totals.reachIns],
+    [[mapFile], 1, 0, 1, 1]);
+  f.alter(policy, fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }));
+  f.commit('Expose the private name');
+  match(messages(f.check(1, base)), /^LOOSENED reachIns 1 -> 0 without changing implementation$/m);
+});
 const sameOwners = (receipt, owners) => deepEqual(Object.keys(receipt.deltas), owners.toSorted());
-const from = 'docs/from.md', guide = 'docs/guide.md', qa = 'docs/qa/live-failure-context.md', readme = 'docs/README.md';
+const from = 'docs/from.md', qa = 'docs/qa/live-failure-context.md', readme = 'docs/README.md';
 const title = '# From\n\n', heading = '# Guide\n\n## Known limit\n', alias = 'd'.repeat(127);
 const metadata = (note, body = title) => '---\n' + note + '\n---\n' + body, link = href => '[Link](' + href + ')';
 const linkKey = (file, rule = 'link') => 'docs/' + rule + ' [["project"],' + JSON.stringify(file) + ']';
