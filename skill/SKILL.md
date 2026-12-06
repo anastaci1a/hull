@@ -18,6 +18,8 @@ An inherited gitlink pin delegates content review to the child repository. Any c
 
 Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero.
 
+Rust parse recovery records a finding and charges the file as text. Macro repetition separator literals and line comments on either side can lose their payload charge.
+
 In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.
 
 List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review dynamic uses too. Receipts count all caller inventories as unchecked. Empty uses lists declare zero uses. Missing lists leave reach-ins unknown. Map-only edits must preserve each existing caller, token and resolved owner.

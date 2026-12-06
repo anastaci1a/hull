@@ -769,6 +769,47 @@ test('leaf charges', async () => {
       ["(Br'''''')+(b'''\\e\\u{F600}0''')\n(''#c d\n\"2.5+٣٤\\ \\f\")\n('')\n(f\"7{y}\")+(\"5\")\n('E\\n'\"1\")\n(\"q\\t2\")(\"\")\n(\"\"#\n\"\\71U\"\"\")\n(\"\")(\"\\u{41\\f0\")\n''\"\"", 22],
       ["('''\\t0\\r\\t\\v{''')+(B\"\\U0001F600\")\n('')(\"u\\e0\")", 5],
     ],
+    rust: [
+      [' '], [' '.repeat(17), 2],
+      ["fn f(){}", 3],
+      ["/// one\nfn f(){}", 4],
+      ["/// one two three\nfn f(){}", 6],
+      ["/// a\\u{41}b\nfn f(){}", 7],
+      ["/// a u 41 b\nfn f(){}", 7],
+      ["// a\\u{41}b\nfn f(){}", 7],
+      ["/*! a\\u{41}b /* x */ */ fn f(){}", 8],
+      ["macro_rules! m { ($x:expr) => { f($x,$x) } } m!(\"\"); m!(\"\");", 10],
+      ["#[cfg(feature=\"fast\")] fn f<'a>(x:&'a str){}", 9],
+      ["fn f(){m!(+ + + +);}", 4],
+      ["m!(r#\"a\\u{41}b\"#);", 5],
+      ["m!(br##\"a\\u{41}b\"##);", 5],
+      ["m!(cr\"a\\u{41}b\");", 5],
+      ["m!(\"a\\u{41}b\");", 2],
+      ["m!(\"a\\\\u{41}b\");", 5],
+      ["m!(\"a\\x5cu{41}b\");", 5],
+      ["m!('\\u{10_FFFF}');", 2],
+      ["m!(\"a\\u{4_1}b\");", 2],
+      ["m!(c\"a\\u{4__1_}b\");", 2],
+      ["m!(\"aAb\");", 2],
+      ["fn f(){\"a\"+\"b\";}", 4],
+      ["m!(b'\\xFF');", 2],
+      ["m!(\"a\\\n    b\");", 2],
+      ["", 0],
+      ["fn f(){}                                                         ", 5],
+      ["const LAST: char = '\\u{10_FFFF}';", 3],
+      ["const NAME: &str = \"\\u{4_1} \\u{4_1}\";", 4],
+      ["/** a\\u{41}b */ fn f(){}", 7],
+      ["//! crate\n/*! inner */ /** outer */ /* nested /* child */ end */ fn f(){}", 9],
+      ["m!(r\"\");", 2],
+      ["m!(b\"\");", 2],
+      ["m!(c\"\");", 2],
+      ["/// a\\u{4_1}b\nfn f(){m!(r#\"a\\u{4_1}b\"#,\"\\u{4_1}\");}", 12],
+      ["macro_rules! m { ($($x:ident), // one two three four\n*) => {}; }", 4],
+      ["macro_rules! m { ($($x:ident)/* one two three four */ ,*) => {}; }", 8],
+      ["macro_rules! m { ($($x:ident) // one two three four\n,*) => {}; }", 4],
+      ['macro_rules! m { ($($x:ident)"one two three four"*) => {}; }', 4],
+      ...['b', 'c'].map(prefix => ['m!(' + prefix + '"abcdefghijklmno\r\n");', 2]),
+    ],
     kotlin: [
       [' '],
       ['"""' + raw + '"""', 2],
@@ -859,10 +900,25 @@ scenario('non-text blobs need a nonhandwritten binding', f => {
   match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
   f.alter(projectPageField, 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
 });
-for (const [name, file, source, message] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
+for (const [name, file, source, message, tokens] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
+  ["Rust surrogate", "src/bad.rs", "m!('\\u{D_800}');", /invalid Rust Unicode scalar/],
+  ["Rust out of range", "src/bad.rs", "m!(\"\\u{11_0000}\");", /invalid Rust Unicode scalar/],
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
-  ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/]])
-  scenario('refusal: ' + name, f => { f.put(file, source); match(f.expect(1, 'init').stderr, message); });
+  ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/],
+  ["bad structure", "src/bad.rs", "fn {", /rust_parse_recovery/, 1],
+  ["leading underscore", "src/bad.rs", "m!(\"\\u{_41}\");", /rust_parse_recovery/, 3],
+  ["seven digits", "src/bad.rs", "m!(\"\\u{1234567}\");", /rust_parse_recovery/, 3],
+  ["separator block", "src/bad.rs", "macro_rules! m { ($($x:ident), /* one two three four */*) => {}; }", /rust_parse_recovery/, 8],
+])
+  scenario('invalid source: ' + name, async f => {
+    f.put(file, source);
+    if (tokens === undefined) match(f.expect(1, 'init').stderr, message);
+    else {
+      match(f.expect(0, 'init').stdout, message);
+      deepEqual(f.recorded().identities, { ['structure/rust_parse_recovery [["app"],"' + file + '"]']: 1 });
+      equal(await charge('rust', source), tokens);
+    }
+  });
 scenario('a shebang selects the grammar and the charge', f => {
   const list = '["", "", ""]\n', words = '"" "" ""\n';
   for (const ext of ['cjs', 'mjs', 'jq', 'py', 'yaml', 'kt', 'kts']) f.put('src/a.' + ext, list);
@@ -871,7 +927,8 @@ scenario('a shebang selects the grammar and the charge', f => {
     'src/a.sh': words, 'src/sh': '#!/bin/sh\n' + words, 'src/a.md': 'a\\_b\n',
     'src/py': '#!/usr/bin/env python3\n' + list, 'src/jq': '#!/usr/bin/env jq\n' + list,
   });
-  const exact = 54;
+  f.put('src/f.rs', 'fn f(){}');
+  const exact = 57;
   f.alter(defaultBudget, 'budget = ' + exact); doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
   f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
 });
@@ -882,10 +939,10 @@ scenario('a staged rename and chmod charge like the commit', f => {
   const committed = f.check('pass', base), view = receipt => [receipt.deltas, receipt.candidate.totals, receipt.candidate.findings];
   deepEqual(view(staged), view(committed)); deepEqual(committed.deltas.app, delta());
 });
-for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
+for (const [name, file, env] of [['Rust grammar', 'tree-sitter-rust/tree-sitter-rust.wasm'], ['parser file', 'yaml/dist/compose/compose-scalar.js'], ['manifest', 'yaml/package.json'], ['runtime wasm', 'web-tree-sitter/web-tree-sitter.wasm'],
   ['entry condition', 'marked', { NODE_OPTIONS: '-C import' }], ['link', 'yaml/probe-link'], ['nested link', 'yaml/dist/compose'], ['fifo', 'yaml/probe-fifo']]) scenario('a changed dependency is refused: ' + name, f => {
   const modules = path.join(f.root, '.git/node_modules'), target = path.join(modules, file);
-  fs.cpSync(dependencyRoot(), modules, { recursive: true }); f.put('docs/x.js', 'const a = 1;\n'); f.put('docs/x.yml', 'a: b\n');
+  fs.cpSync(dependencyRoot(), modules, { recursive: true }); f.put('docs/x.js', 'const a = 1;\n'); f.put('docs/x.yml', 'a: b\n'); f.put('src/f.rs', 'fn f(){}');
   if (name.endsWith('link')) {
     const destination = name === 'link' ? path.join(f.root, '.git') : target + '2';
     if (name === 'nested link') fs.renameSync(target, destination);
@@ -894,6 +951,6 @@ for (const [name, file, env] of [['parser file', 'yaml/dist/compose/compose-scal
   else if (!env) fs.appendFileSync(target, ' ');
   const result = spawnSync(process.execPath, [scorer, 'init'], { cwd: f.root, timeout: 5000, killSignal: 'SIGKILL', encoding: 'utf8', env: { ...process.env, ...env, NODE_PATH: modules } });
   ifError(result.error);
-  const pkg = file.split('/')[0], special = name.endsWith('link') || name === 'fifo';
+  const pkg = name === 'Rust grammar' ? file : file.split('/')[0], special = name.endsWith('link') || name === 'fifo';
   deepEqual([result.status, result.signal, result.stderr.includes('unpinned dependency ' + pkg + ': install it as Hull template/hull.yml does' + (special ? ': ' + file.slice(pkg.length + 1) : ''))], [1, null, true], result.stderr);
 });

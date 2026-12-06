@@ -17,6 +17,7 @@ prettier/plugins/babel.js 5de15e08a4d2d0897d64b8895d0fc1c3c11ed0cf454d6edfcdeda5
 @lumis-sh/wasm-python/tree-sitter-python.wasm 848b5c3f0603eb3f73d5dce7e7d007b78189e5693f67eb49a7c43a9a6160706b
 @lumis-sh/wasm-toml/tree-sitter-toml.wasm 06a95df7228e3af389b9963d611556fc591dccd63adb275a6177beff89681332
 @lumis-sh/wasm-gitignore/tree-sitter-gitignore.wasm c6f7e0fccf0bb6236edefb0b1fd9a03de08b64c2305002b6679b31f88ee738c6
+tree-sitter-rust/tree-sitter-rust.wasm be18793fd53f282683d3ea23151bd54bb22bb6f023f6abb37dca8b65fc620093
 tree-sitter-jq/tree-sitter-jq.wasm 92a48381f8be8393d9b26e300a6541b4b8772f34be5b7c5432ecec55180b0722`.split('\n').map(row => row.split(' ')));
 // A pin digests the installed package holding its entry, and the entry its spec selects; a link inside it is refused.
 const pinned = spec => once(spec, () => {
@@ -195,10 +196,8 @@ const named = (_, ...hex) => {
   const digits = hex.slice(0, 4).find(Boolean), code = parseInt(digits ?? '', 16);
   return !digits ? '' : code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : ' ';
 };
-const cost = (text, holes = 0) => {
-  const read = String(text).replace(escape, named);
-  return Math.max((read.match(lexeme) ?? []).length, Math.ceil((Buffer.byteLength(text) - holes) / 16));
-};
+const payloadCost = (text, bytes = Buffer.byteLength(text)) => Math.max((text.match(lexeme) ?? []).length, Math.ceil(bytes / 16));
+const cost = (text, holes = 0) => payloadCost(String(text).replace(escape, named), Buffer.byteLength(text) - holes);
 const lit = (text, holes) => Math.max(1, cost(text, holes));
 const comment = node => node.type === 'comment' || node.type.endsWith('_comment');
 const textAtoms = new Set('string template_string string_literal concatenated_string quoted_key'.split(' '));
@@ -212,6 +211,24 @@ const cdecode = text => text.replace(/\\(?:x([\da-fA-F]{1,2})|u\{([\da-fA-F]+)\}
   if (code) return String.fromCodePoint(parseInt(code, 16));
   return octal ? String.fromCharCode(parseInt(octal, 8)) : newline ? '' : { n: '\n', t: '\t', r: '\r', b: '\b', f: '\f', v: '\v', a: '\x07', e: '\x1b' }[other] ?? other;
 });
+function rustLiteral(node) {
+  if (node.type === 'raw_string_literal')
+    return Math.max(1, payloadCost(node.namedChildren.find(child => child.type === 'string_content')?.text ?? ''));
+  const text = node.text, start = text.search(/['"]/), bytes = start > 0;
+  const chunks = [];
+  const simple = { n: '\n', r: '\r', t: '\t', 0: '\0', '"': '"', "'": "'", '\\': '\\' };
+  const body = text.slice(start + 1, -1).replaceAll('\r\n', '\n');
+  for (const [part, hex, scalar, continuation, other] of body.matchAll(/[^\\]+|\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F_]+)\}|(\n[ \t\r\n]*)|([\s\S]))?/g)) {
+    if (hex && bytes) chunks.push(Buffer.from([parseInt(hex, 16)]));
+    else if (hex || scalar) {
+      const code = parseInt((hex ?? scalar).replaceAll('_', ''), 16);
+      assert(code <= 0x10ffff && (code < 0xd800 || code > 0xdfff), 'invalid Rust Unicode scalar');
+      chunks.push(Buffer.from(String.fromCodePoint(code)));
+    } else if (!continuation) chunks.push(Buffer.from(simple[other] ?? part));
+  }
+  const payload = Buffer.concat(chunks);
+  return Math.max(1, payloadCost(payload.toString('utf8'), payload.length));
+}
 // Only same-type literal joins fold into one literal.
 function stringKind(node, lang) {
   if (textAtoms.has(node.type) && node.type !== 'quoted_key') {
@@ -251,8 +268,12 @@ async function literal(node, lang, holes) {
   return cdecode(text.slice(1, -1));
 }
 async function walk(node, lang) {
+  if (lang === 'rust') {
+    if (comment(node)) return Math.max(1, payloadCost(node.text));
+    if (['string_literal', 'raw_string_literal', 'char_literal'].includes(node.type)) return rustLiteral(node);
+  }
   if (comment(node)) return lit(node.text);
-  if (textAtoms.has(node.type) || (addition.has(node.type) && stringKind(node, lang))) {
+  if (textAtoms.has(node.type) || (lang !== 'rust' && addition.has(node.type) && stringKind(node, lang))) {
     const holes = [];
     let total = lit(await literal(node, lang, holes), holes.filter(child => !comment(child)).length);
     for (const hole of holes) total += comment(hole) ? lit(hole.text) : Math.max(1, await leaves(hole, lang));
@@ -378,8 +399,8 @@ function yamlCharge(source) {
   return total + (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-export const charge = async (lang, source) => Math.max(await grammarCharge(lang, source), Math.ceil(Buffer.byteLength(source) / 16));
-async function grammarCharge(lang, source) {
+export const charge = async (lang, source, recovery) => Math.max(await grammarCharge(lang, source, recovery), Math.ceil(Buffer.byteLength(source) / 16));
+async function grammarCharge(lang, source, recovery) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(entity[1] === 'x' || entity[1] === 'X' ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
@@ -392,12 +413,16 @@ async function grammarCharge(lang, source) {
   }
   const tree = (await parserOf(lang)).parse(source);
   try {
+    if (lang === 'rust' && tree.rootNode.hasError) {
+      recovery?.();
+      return cost(source);
+    }
     assert(!tree.rootNode.hasError, 'refuse: ' + lang + ' parse recovery');
     return lang === 'bash' ? bashCharge(source, tree.rootNode) : await walk(tree.rootNode, lang);
   } finally { tree.delete(); }
 }
 const grammarOf = new Map(Object.entries({ sh: 'bash', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jq: 'jq', py: 'python', yaml: 'yaml', yml: 'yaml',
-  md: 'markdown', toml: 'toml', json: 'json', kt: 'kotlin', kts: 'kotlin' })), interpreterOf = new Map(Object.entries({ bash: 'bash', sh: 'bash', node: 'javascript', python3: 'python', jq: 'jq' }));
+  md: 'markdown', toml: 'toml', json: 'json', kt: 'kotlin', kts: 'kotlin', rs: 'rust' })), interpreterOf = new Map(Object.entries({ bash: 'bash', sh: 'bash', node: 'javascript', python3: 'python', jq: 'jq' }));
 // Grammar by extension, else by shebang, else text; a disagreement is refused.
 function language(file, source) {
   const byName = grammarOf.get(/\.([^.\/]+)$/.exec(file)?.[1]) ?? (file.endsWith('.gitignore') ? 'gitignore' : undefined);
@@ -417,7 +442,12 @@ async function price(files, components) {
     if (file === scoreFile || !owners.some(component => matches(component.paths, file))) continue;
     const source = entry.gitlink ?? textOf(entry.bytes ?? entry.link);
     if (source === null) assert(owners.some(component => component.nonhandwritten?.has(file)), 'refuse: non-text blob needs a nonhandwritten binding: ' + file);
-    entry.tokens = source === null ? 0 : await once(JSON.stringify([file, contentId(entry)]), () => charge(entry.bytes ? language(file, source) : 'text', source));
+    const measurement = source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () => {
+      let recovered = false;
+      const tokens = await charge(entry.bytes ? language(file, source) : 'text', source, () => { recovered = true; });
+      return { tokens, recovered };
+    });
+    Object.assign(entry, measurement);
   }
 }
 function boundaries(entries, components, report) {
@@ -457,11 +487,12 @@ function boundaries(entries, components, report) {
 }
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
-  for (const [file, { tokens }] of files) {
+  for (const [file, { tokens, recovered }] of files) {
     const owners = ownersOf(file);
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.join(', '));
     if (!owners.length || tokens === undefined) continue;
+    if (recovered) add('rust_parse_recovery', file, 'charged as text');
     for (const name of owners) {
       const { production, tests } = components[name], counts = totals.get(name);
       const isProduction = matches(production, file), isTest = matches(tests, file);
