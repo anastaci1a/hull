@@ -93,9 +93,11 @@ function parseMap(source, files, migration) {
   assert(Object.keys(top).every(key => key === 'docs' && textList(top.docs, pattern)), 'invalid legacy docs declaration');
   assert(Object.keys(components).length, 'map needs at least one component');
   const lists = ['names', ...boundaryFields], lineTypes = ['production', 'tests'];
-  const fields = ['role', 'paths', 'budget', 'productionbudget', 'testexcess', 'page', 'nonhandwritten', ...lineTypes, ...lists];
+  const fields = ['layer', 'role', 'paths', 'budget', 'productionbudget', 'testexcess', 'page', 'nonhandwritten', ...lineTypes, ...lists];
   const declaredProduction = Object.values(components).flatMap(component => component.production ?? []);
+  const ranked = Object.values(components).some(component => component.layer !== undefined);
   for (const [name, component] of Object.entries(components)) {
+    assert(!ranked || count(component.layer), 'invalid layer for component ' + name);
     const { role, paths, budget, productionbudget, page } = component;
     assert(Object.keys(component).every(key => fields.includes(key)) && textList([role]) && (migration || /^[a-z][a-z0-9-]*$/.test(role)) &&
       textList(paths, pattern) && paths.length && count(budget ?? productionbudget) && (budget === undefined || productionbudget === undefined) && (component.testexcess === undefined || count(component.testexcess)) &&
@@ -111,7 +113,7 @@ function parseMap(source, files, migration) {
     for (const key of ['deps', 'public', 'nonhandwritten']) if (component[key]) component[key] = new Set(component[key]);
     if (component.uses) component.uses = new Map(component.uses.map(token => [token, null]));
   }
-  return { components, declaredProduction, freshness: freshness ?? {} };
+  return { components, declaredProduction, ranked, freshness: freshness ?? {} };
 }
 function pathsAgree(left, right, relation = 'contains') {
   const a = left.split('/'), b = right.split('/');
@@ -471,7 +473,10 @@ function boundaries(entries, components, report) {
   const unverified = (owner, detail) => issue('unverified_coverage', detail, undefined, [owner]);
   for (const [caller, component] of entries) {
     for (const field of boundaryFields) if (!component[field]) unverified(caller, 'missing ' + field);
-    for (const dep of component.deps ?? []) if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
+    for (const dep of component.deps ?? []) {
+      if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
+      else if (component.layer < components[dep].layer) issue('upward_import', [caller, dep], undefined, [caller, dep]);
+    }
     for (const name of union(component.public, component.uses ?? [])) {
       const owners = claims.get(name);
       const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
@@ -487,8 +492,10 @@ function boundaries(entries, components, report) {
 }
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
-  for (const [file, { tokens, recovered }] of files) {
-    const owners = ownersOf(file);
+  for (const [file, entry] of files) {
+    const { tokens, recovered } = entry, owners = ownersOf(file);
+    const [layer, other] = new Set(owners.map(name => components[name].layer));
+    entry.layer = other === undefined ? layer ?? null : owners.join();
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.join(', '));
     if (!owners.length || tokens === undefined) continue;
@@ -781,6 +788,25 @@ async function main(verb, tail, receipt) {
     if (next > was) budgets.push([name, 'testexcess:' + was, 'testexcess:' + next]);
   }
   const retired = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
+  assert(!priorMap.ranked || map.ranked, 'missing layer declarations');
+  for (const [name, { layer }] of Object.entries(map.components)) {
+    const old = priorMap.components[name]?.layer;
+    if (old !== layer) budgets.push(['layer:' + name, old ?? null, layer]);
+  }
+  // Existing policy changes already require review of the whole tree.
+  if (priorMap.ranked && !budgets.length) {
+    const sources = new Set(moved.values()), changed = new Set(receipt.paths);
+    const unmatched = [...new Set(before.keys().filter(file => !files.has(file) && !sources.has(file))
+      .map(file => before.get(file).layer).filter(layer => layer !== null))].sort();
+    for (const file of union(before, files)) {
+      if (sources.has(file)) continue;
+      const previous = before.get(moved.get(file) ?? file), candidate = files.get(file);
+      const prior = previous ? [previous.layer] : unmatched, next = candidate?.layer ?? null;
+      if (candidate && prior.some(layer => layer !== next) ||
+          changed.has(file) && [next, ...prior].some(layer => typeof layer === 'string'))
+        budgets.push(['layer', file, previous ? prior[0] : prior, next]);
+    }
+  }
   const changes = budgets.concat(retired);
   if (changes.length) {
     const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
@@ -791,7 +817,7 @@ async function main(verb, tail, receipt) {
     if (tree && tagged === head && key && body.startsWith(prefix) && body.slice(prefix.length).trim() &&
       verify(null, Buffer.from(body), key, Buffer.from(signature, 'base64'))) record('Hull-Budget: ' + tag + ' ' + note);
     else {
-      if (budgets.length && (!adoption || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
+      if (budgets.length && (!adoption || map.ranked || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
         fail('LOOSENED budget requires signed review');
       for (const [, page, input] of retired) fail('LOOSENED drops freshness ' + (input === null ? 'row ' + page : 'input ' + page + ' ' + input));
     }
@@ -813,7 +839,7 @@ async function main(verb, tail, receipt) {
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
     const unmapped = adoption && /^structure\/unmapped_file (.*)$/s.exec(identity);
-    const limit = unmapped && !before.has(JSON.parse(unmapped[1])[1]) ? 0 : (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
+    const limit = identity.startsWith('structure/upward_import ') || unmapped && !before.has(JSON.parse(unmapped[1])[1]) ? 0 : (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
   for (const [category, value] of Object.entries(candidate.totals)) {

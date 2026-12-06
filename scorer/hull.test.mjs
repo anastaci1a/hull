@@ -23,6 +23,7 @@ const dependencyRoot = () => path.dirname(path.dirname(createRequire(import.meta
 const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = source('./hull.mjs'), workflow = source('../template/hull.yml');
 const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
 const scoreFile = '.hull/score.json', main = 'src/main.js', testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
+const mainBody = 'const enabled = true;\n';
 const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
 const field = (key, value) => key + ' = ' + (Array.isArray(value) ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value));
 const defaultBudget = 'budget = 20', appPageField = field('page', appPage), projectPageField = field('page', projectPage);
@@ -94,7 +95,7 @@ const scenario = (name, run) => test(name, t => {
   const review = (base, outcome, changes, message = 'Install baseline', fault) => { commit(message, changes); return check(outcome, base, undefined, fault); };
   const index = (mode, oid, file) => git('update-index', '--add', '--cacheinfo', [mode, oid, file].join(','));
   git('init', '-q', '--initial-branch=main', '--template=');
-  edit({ [mapFile]: map, [main]: 'const enabled = true;\n', [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
+  edit({ [mapFile]: map, [main]: mainBody, [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
   return run({ root, runScorer, git, pipeGit, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
 });
 const padded = name => rows => rows.map(([mode, oid, file]) => [file === name ? '040000' : mode, oid, file]);
@@ -225,8 +226,8 @@ for (const [name, page, input, expected, edits, stale, signed] of [
   ['fresh row drop', guide, null, dropped, {}, false, true],
   ['stale row drop with production edit', guide, null, dropped, { [main]: 'changed\n' }, true],
   ['kept page, swapped input', guide, inert, swapped, {}, false, true],
-  ['moved input, dropped', guide, inert, swapped, { [main]: null, 'src/moved.js': 'const enabled = true;\n' }],
-  ['renamed input', guide, inert, null, { [main]: null, [inert]: 'const enabled = true;\n' }],
+  ['moved input, dropped', guide, inert, swapped, { [main]: null, 'src/moved.js': mainBody }],
+  ['renamed input', guide, inert, null, { [main]: null, [inert]: mainBody }],
   ['renamed page, row drop', manual, null, dropped],
   ['renamed page and row', manual, main],
   ['renamed page, swapped input', manual, inert, swapped],
@@ -530,7 +531,10 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
   match(workflow, /^          HULL_DEFAULT_BRANCH: \$\{\{ github\.event\.repository\.default_branch \}\}$/m);
 });
 const ownedCharge = async bytes => await charge('toml', bytes) + await charge('markdown', appBody) + await charge('markdown', projectDoc('[App](app.md#features)\n'));
-const seed = async (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: await ownedCharge(fixtureMap(app)) + spare }, [owner]);
+const seed = async (app = {}, spare = 0, owner = 'app') => {
+  const project = { layer: app.layer };
+  return fixtureMap({ budget: 3, ...app }, { ...project, budget: await ownedCharge(fixtureMap(app, project)) + spare }, [owner]);
+};
 const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, 'old.txt': 'Unowned\n' };
 const adoption = (name, run) => scenario('adoption: ' + name, f => run(f, f.commit('Survey', survey)));
 for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const signed of [false, true])
@@ -628,7 +632,8 @@ for (const [name, before, after, diagnostic] of [
   ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['backslash in declared path', '["src/**"]', '["src/**","win\\\\name"]', /invalid map fields/], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['missing role', 'role = "app"\n', ''], ['wildcard production', production, 'production = ["src/*.js"]'], ['non-Markdown page', appPageField, 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
   ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
     ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
-    ['duplicate field', '20\nbudget = 20']].map(([name, value]) => [name, defaultBudget, 'budget = ' + value]),
+    ['duplicate field', '20\nbudget = 20'], ['duplicate layer', '20\nlayer = 1\nlayer = 1', /duplicate map key layer/],
+    ['missing layer', '20\nlayer = 1', /invalid layer/]].map(([name, value, diagnostic]) => [name, defaultBudget, 'budget = ' + value, diagnostic]),
 ]) scenario('invalid map: ' + name, f => {
   f.alter(before, after); const { stderr } = f.expect(1, 'init');
   if (diagnostic) match(stderr, diagnostic);
@@ -859,32 +864,66 @@ for (const [name, parent, child, verdict, growth] of [
   if (growth) ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
   else doesNotMatch(messages(receipt), /test_proportion/);
 });
+for (const [field, invalid] of [['testexcess', /invalid map fields for component app/], ['layer', /invalid layer for component app/]])
+  scenario('invalid ' + field, f => {
+    for (const [index, value] of ['x', 2 ** 53, -1, 1.5].entries())
+      match(messages(f.check('unknown', undefined, { [mapFile]: fixtureMap({ [field]: value }) })),
+        index < 2 ? invalid : /unsupported map syntax/);
+  });
 const excessMap = testexcess => fixtureMap({ tests: [testFile], testexcess });
 const excessBase = (f, ceiling, tests) => f.baseline({ [mapFile]: excessMap(ceiling), [main]: 'one;', [testFile]: tests });
-for (const [name, value, outcome, signed] of [['unsigned raise', 4, 'fail'], ['signed raise', 4, 'pass', 1], ['ceiling', 3, 'fail', 1]])
-  scenario('test excess: ' + name, f => {
-    const base = excessBase(f, undefined, threeTests);
-    const head = f.commit('Change excess', { [mapFile]: excessMap(value), [testFile]: fiveTests });
-    if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
-    match(messages(f.check(outcome, base)), name === 'ceiling' ? /app 3 -> 4/ : name === 'unsigned raise' ? /signed review/ : /^/);
-  });
-for (const [name, signed, outcome] of [['unsigned declaration', false, 'fail'], ['signed declaration', true, 'pass']])
-  adoption('test excess: ' + name, async (f, base) => {
-    const head = f.commit('Adopt policy', { [mapFile]: await seed({ testexcess: 2 }) }), owned = await ownedCharge(f.read(mapFile));
-    if (signed) signBudget(f, budgetEdge(f, base, head, [['app', null, 3], ['project', null, owned], ['app', 'testexcess:0', 'testexcess:2']]));
-    match(messages(f.check(outcome, base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
-  });
-for (const [value, detail] of [['x', /invalid map fields for component app/], [2 ** 53, /invalid map fields for component app/], [-1, /unsupported map syntax/], [1.5, /unsupported map syntax/]])
-  scenario('test excess: invalid value ' + JSON.stringify(value), f => {
-    match(messages(f.check('unknown', undefined, { [mapFile]: excessMap(value) })), detail);
-  });
-scenario('test excess: a lowered ceiling is enforced', f => {
-  const base = excessBase(f, 4, fiveTests);
-  match(messages(f.review(base, 'fail', { [mapFile]: excessMap(2) }, 'Lower excess')), /^REGRESSION test_proportion app 2 -> 4$/m);
+for (const [name, value, verdict, diagnostic, signed, ceiling, tests = threeTests] of [
+  ['unsigned raise', 4, 'fail', /signed review/], ['signed raise', 4, 'pass', /^/, true],
+  ['ceiling', 3, 'fail', /app 3 -> 4/, true],
+  ['lowered ceiling', 2, 'fail', /^REGRESSION test_proportion app 2 -> 4$/m, false, 4, fiveTests],
+  ['unchanged ceiling', 5, 'pass', null, false, 5, fourTests],
+]) scenario('test excess: ' + name, f => {
+  const base = excessBase(f, ceiling, tests);
+  const edits = diagnostic ? { [mapFile]: excessMap(value), [testFile]: fiveTests } : { [main]: twoProduction };
+  const head = f.commit('Change excess', edits);
+  if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
+  const output = messages(f.check(verdict, base));
+  if (diagnostic) match(output, diagnostic);
+  else doesNotMatch(output, /LOOSENED|REGRESSION/);
 });
-scenario('test excess: an unchanged declaration needs no signature', f => {
-  const base = excessBase(f, 5, fourTests);
-  doesNotMatch(messages(f.review(base, 'pass', { [main]: twoProduction }, 'Grow production')), /LOOSENED|REGRESSION/);
+const layerZero = ['layer:project', null, 0];
+for (const [name, app, changes] of [
+  ['test excess', { testexcess: 2 }, [['app', 'testexcess:0', 'testexcess:2']]],
+  ['layer', { layer: 0 }, [['layer:app', null, 0], layerZero]],
+]) for (const signed of [false, true]) adoption(name + (signed ? ': signed declaration' : ': unsigned declaration'), async (f, base) => {
+  const head = f.commit('Adopt policy', { [mapFile]: await seed(app) }), owned = await ownedCharge(f.read(mapFile));
+  if (signed) signBudget(f, budgetEdge(f, base, head, [['app', null, 3], ['project', null, owned], ...changes]));
+  match(messages(f.check(signed ? 'pass' : 'fail', base)), signed ? /^Hull-Budget: /m : /LOOSENED budget requires signed review/);
+});
+const ranked = (layer, provider = 0, ...shared) =>
+  fixtureMap({ layer }, { layer: provider, paths: [...projectFields.paths, ...shared] });
+const down = ranked(1), copy = 'docs/copy.js';
+const mixed = ranked(1, 0, testFile), transfer = { [main]: null, [manual]: title };
+for (const [name, edits, changes, before = down] of [
+  ['migration', { [mapFile]: down }, [['layer:app', null, 1], layerZero], map],
+  ['upward', { [mapFile]: ranked(1, 2) }, [['layer:project', 0, 2]]],
+  ['peer', { [mapFile]: ranked(0) }, [['layer:app', 1, 0]]],
+  ['removed', { [mapFile]: map }],
+  ['ambiguous', { ...transfer, [testFile]: 'changed;', [copy]: mainBody, [inert]: null, [qa]: heading },
+    [['layer', testFile, 'app,project', 'app,project'], ...[copy, manual].map(file => ['layer', file, [1], 0]), ['layer', qa, 1, 0]], mixed],
+  ['equal', transfer, [], ranked(0, 0, main)],
+]) scenario('layers: ' + name, f => {
+  if (before === mixed) f.edit({ [testFile]: mainBody, [inert]: heading });
+  const base = f.commit('Parent', { [mapFile]: before });
+  if (before === mixed) f.review(base, 'pass', {
+    [mapFile]: mixed.replace(/(\[components\.app\][\s\S]+)(\[components\.project\][\s\S]+)/, '$2$1'),
+  }, 'Reorder');
+  const receipt = f.review(base, changes ? changes.length ? 'fail' : 'pass' : 'unknown', edits, 'Candidate');
+  if (!changes) return match(messages(receipt), /missing layer/);
+  if (!changes.length) return;
+  deepEqual(receipt.budget.changes, changes);
+  signBudget(f, receipt.budget);
+  const signed = f.check(name === 'upward' ? 'fail' : 'pass', base);
+  if (name === 'upward') {
+    match(messages(receipt), /budget requires signed review/);
+    match(messages(signed), /^Hull-Budget: .+\nNEW structure\/upward_import /m);
+    deepEqual(signed.candidate.findings, { 'structure/upward_import [["app","project"],["app","project"]]': 1 });
+  }
 });
 scenario('test proportion: a new owner starts at zero', f => {
   const base = f.baseline(), extra = component('extra', { paths: ['extra/**'], production: ['extra/main.js'], tests: ['extra/spec.js'], page: appPage });
