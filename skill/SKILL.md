@@ -18,7 +18,7 @@ An inherited gitlink pin delegates content review to the child repository. Any c
 
 Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero.
 
-Rust parse recovery records a finding and charges the file as text. Macro repetition separator literals and line comments on either side can lose their payload charge.
+Rust parse recovery records a finding and charges the file as text. Macro repetition separators (literals or identifiers) and line comments on either side can lose their payload charge.
 
 In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.
 

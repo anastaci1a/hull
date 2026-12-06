@@ -808,6 +808,7 @@ test('leaf charges', async () => {
       ["macro_rules! m { ($($x:ident)/* one two three four */ ,*) => {}; }", 8],
       ["macro_rules! m { ($($x:ident) // one two three four\n,*) => {}; }", 4],
       ['macro_rules! m { ($($x:ident)"one two three four"*) => {}; }', 4],
+      ["macro_rules! m { ($($x:ident) and *) => {}; }", 4],
       ...['b', 'c'].map(prefix => ['m!(' + prefix + '"abcdefghijklmno\r\n");', 2]),
     ],
     kotlin: [
