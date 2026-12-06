@@ -636,8 +636,9 @@ function documentation(files, entries, ownersOf, add, root, projection, rows) {
 }
 function checkLoosening(before, after, fail, files, moved) {
   const prior = Object.values(before.components), priorPaths = prior.flatMap(component => component.paths);
+  const review = [], added = (globs, baseline) => globs.filter(glob => addsCoverage(baseline, glob));
   function checkCoverage(globs, baseline, message) {
-    for (const glob of globs) if (addsCoverage(baseline, glob)) fail(message + glob);
+    for (const glob of added(globs, baseline)) fail(message + glob);
   }
   for (const [name, component] of Object.entries(after.components)) {
     const previous = before.components[name];
@@ -647,26 +648,25 @@ function checkLoosening(before, after, fail, files, moved) {
       checkCoverage(previous.tests, component.tests, name + ' drops test path ');
     }
     for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) fail(name + ' adds nonhandwritten path ' + file);
-    checkCoverage(component.paths, previous?.paths ?? priorPaths, name + ' adds path ');
+    for (const glob of added(component.paths, previous?.paths ?? priorPaths)) review.push(['path', name, null, glob]);
   }
   const renamed = new Map([...moved].map(([next, old]) => [old, next]));
   const surviving = file => files.has(file) ? file : renamed.get(file);
-  const retired = [];
   for (const page of Object.keys(before.freshness).sort()) {
     const next = surviving(page);
     if (!next) continue;
     const row = after.freshness[next];
     if (!row) {
-      retired.push(['freshness', page, null, null]);
+      review.push(['freshness', page, null, null]);
       continue;
     }
     const inputs = new Set(row.slice(1));
     for (const file of freshnessInputs(before.freshness[page])) {
       const at = surviving(file);
-      if (at && !inputs.has(at)) retired.push(['freshness', page, file, null]);
+      if (at && !inputs.has(at)) review.push(['freshness', page, file, null]);
     }
   }
-  return retired;
+  return review;
 }
 function moves(before, after) {
   const uniqueChanges = (files, other) => Map.groupBy(files.keys(), file => contentId(files.get(file))).entries()
@@ -787,7 +787,7 @@ async function main(verb, tail, receipt) {
     const was = limit(name, priorMap.components[name]), next = map.components[name].testexcess;
     if (next > was) budgets.push([name, 'testexcess:' + was, 'testexcess:' + next]);
   }
-  const retired = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
+  const review = adoption ? [] : checkLoosening(priorMap, map, message => fail('LOOSENED ' + message), files, moved);
   assert(!priorMap.ranked || map.ranked, 'missing layer declarations');
   for (const [name, { layer }] of Object.entries(map.components)) {
     const old = priorMap.components[name]?.layer;
@@ -807,7 +807,7 @@ async function main(verb, tail, receipt) {
         budgets.push(['layer', file, previous ? prior[0] : prior, next]);
     }
   }
-  const changes = budgets.concat(retired);
+  const changes = budgets.concat(review);
   if (changes.length) {
     const edge = receipt.budget = { parent: target, candidate: head, tree, checker: receipt.checker, changes };
     const tag = 'hull-budget/' + target + '/' + head;
@@ -819,7 +819,10 @@ async function main(verb, tail, receipt) {
     else {
       if (budgets.length && (!adoption || map.ranked || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
         fail('LOOSENED budget requires signed review');
-      for (const [, page, input] of retired) fail('LOOSENED drops freshness ' + (input === null ? 'row ' + page : 'input ' + page + ' ' + input));
+      for (const [kind, subject, input, glob] of review) {
+        if (kind === 'path') fail('LOOSENED ' + subject + ' adds path ' + glob);
+        else fail('LOOSENED drops freshness ' + (input === null ? 'row ' + subject : 'input ' + subject + ' ' + input));
+      }
     }
   }
   for (const [name, { production, tests, spare }] of current) {

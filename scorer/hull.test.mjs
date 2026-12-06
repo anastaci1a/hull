@@ -240,7 +240,7 @@ for (const [name, page, input, expected, edits, stale, signed] of [
   if (!stale) stamp(f, ...pages);
   const base = f.baseline();
   if (page !== guide) f.edit({ [guide]: null, ...(page && { [page]: prose }) });
-  const policy = mixed ? map.replace(appPaths, '["**"]') : map;
+  const policy = mixed ? map.replace(appPaths, '["**"]').replace(defaultBudget, 'budget = 21') : map;
   f.edit({ [mapFile]: policy + (input ? fresh(row(page ?? guide, input)) : ''), ...edits });
   if (page && input) stamp(f, page);
   const drops = mixed ? [expected, drop + 'row ' + projectPage] : expected?.startsWith(drop) ? [expected] : [];
@@ -256,15 +256,31 @@ for (const [name, page, input, expected, edits, stale, signed] of [
   f.edit({ [guide]: prose, [main]: 'dirty\n', [mapFile]: map });
   const receipt = check(expected ? 'fail' : 'pass', base);
   if (!signed) return;
-  const changes = pages.map(file => ['freshness', file, input ? main : null, null]), edge = budgetEdge(f, base, head, changes);
+  const changes = pages.map(file => ['freshness', file, input ? main : null, null]);
+  if (mixed) changes.unshift(['app', 20, 21], ['path', 'app', null, '**']);
+  const edge = budgetEdge(f, base, head, changes);
   deepEqual(receipt.budget, edge);
   for (const wrong of [{ ...edge, tree: receipt.base.tree }, { ...edge, changes: [['app', 20, 21]] }, { ...edge, changes: changes.slice(1) }]) {
     signBudget(f, wrong); check('fail', base);
   }
+  if (mixed) {
+    signBudget(f, { ...edge, changes: changes.filter(([kind]) => kind !== 'path') });
+    check('fail', base);
+  }
   signBudget(f, edge);
   const approved = messages(f.check(mixed ? 'fail' : 'pass', base));
   doesNotMatch(approved, /^LOOSENED drops freshness /m);
-  if (mixed) match(approved, /^LOOSENED app adds path \*\*$/m);
+  if (mixed) {
+    doesNotMatch(approved, /^LOOSENED /m);
+    match(approved, /^NEW duplicateOwners\/overlapping_paths /m);
+  }
+});
+for (const signed of [false, true]) scenario('review new owned file: ' + signed, f => {
+  const file = 'ci/agent-ci.yml', base = f.baseline();
+  const head = f.commit('Own workflow', { [file]: 'on: push\n', [mapFile]: fixtureMap({ paths: [...appFields.paths, file] }) });
+  const edge = budgetEdge(f, base, head, [['path', 'app', null, file]]);
+  if (signed) signBudget(f, edge);
+  deepEqual(f.check(signed ? 'pass' : 'fail', base).budget, edge);
 });
 scenario('freshness policy: stamp-only map', f => {
   const policy = fixtureMap(privateUse), base = f.baseline({ [mapFile]: policy + fresh(row(appPage, main)) });

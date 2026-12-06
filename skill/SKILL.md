@@ -30,6 +30,6 @@ CI checks the PR merge against its target, or pushes against the previous commit
 
 Before changing code, inventory repeated logic, implement it once and use it everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Counts must never increase. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Run init to record the score.
 
-Budget edits and freshness retirements need signed review.
+Budget edits, wider ownership paths and freshness retirements share one signed review. Approve each added glob including its future matches.
 
 Productionbudget is a strict production ceiling. Raising testexcess, the test-over-production ceiling, needs the same review. The trusted gate pins the project reviewer’s Ed25519 public PEM in HULL_REVIEW_KEY. Sign the emitted budget object as compact JSON, a space and the reason. Annotate tag hull-budget/PARENT/CANDIDATE on CANDIDATE with BASE64_SIGNATURE JSON REASON. Other loosening remains blocked.
