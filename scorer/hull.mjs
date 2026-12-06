@@ -781,7 +781,8 @@ async function main(verb, tail, receipt) {
     for (const [token, owner] of uses ?? []) if (owner && map.components[caller]?.uses?.get(token) !== owner)
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
-    const limit = (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
+    const unmapped = adoption && /^structure\/unmapped_file (.*)$/s.exec(identity);
+    const limit = unmapped && !before.has(JSON.parse(unmapped[1])[1]) ? 0 : (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
     if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
   }
   for (const [category, value] of Object.entries(candidate.totals)) {

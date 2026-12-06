@@ -531,7 +531,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
 });
 const ownedCharge = async bytes => await charge('toml', bytes) + await charge('markdown', appBody) + await charge('markdown', projectDoc('[App](app.md#features)\n'));
 const seed = async (app = {}, spare = 0, owner = 'app') => fixtureMap({ budget: 3, ...app }, { budget: await ownedCharge(fixtureMap(app)) + spare }, [owner]);
-const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, stray: 'Unowned\n' };
+const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, 'old.txt': 'Unowned\n' };
 const adoption = (name, run) => scenario('adoption: ' + name, f => run(f, f.commit('Survey', survey)));
 for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const signed of [false, true])
   adoption((physical ? 'physical' : 'ordinary') + ' cap ' + cap + (signed ? ', signed' : ', unsigned'), async (f, base) => {
@@ -541,7 +541,7 @@ for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const si
     const head = f.commit('Adopt policy', { [mapFile]: await seed(app, spare, owner) }), owned = await ownedCharge(f.read(mapFile));
     const edge = budgetEdge(f, base, head, [[owner, null, physical ? 'production:' + cap : cap], ['project', null, owned + spare]]);
     if (signed) signBudget(f, edge); const fits = cap >= 3 && (cap === 3 || signed), receipt = f.check(fits ? 'pass' : 'fail', base);
-    deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"stray"]']],
+    deepEqual([receipt.budget, receipt.deltas, receipt.candidate.findings['structure/unmapped_file [[],"old.txt"]']],
       [edge, { [owner]: delta(physical ? 0 : 3, 3), project: delta(owned) }, 1]);
     if (signed) match(messages(receipt), /^Hull-Budget: /m);
     if (!fits) return match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
@@ -549,14 +549,17 @@ for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const si
     f.review(head, 'pass', { [main]: within, [projectPage]: projectDoc('[Application](app.md#features)\n') }, 'Stay within cap');
     match(messages(f.review(head, 'fail', { [main]: within + 'extra\n' }, 'Cross cap')), /^NEW structure\/budget_overrun /m);
   });
-for (const [name, fields, detail] of [
+const newUnmapped = /^NEW structure\/unmapped_file \[\[\],"new\.txt"\] 0 -> 1$/m;
+for (const [name, fields, detail, changes] of [
+  ['added stray', {}, newUnmapped, { 'new.txt': survey['old.txt'] }], ['renamed stray', {}, newUnmapped, { 'old.txt': null, 'new.txt': survey['old.txt'] }],
   ...[['undeclared uses', { uses: undefined }], ['unresolved use', uses('project.unknown')], ['unknown dependency', { deps: ['missing'] }]]
     .map(([name, fields]) => [name, fields, /unverified_coverage/]),
   ['foreign exemption', { nonhandwritten: [projectPage] }, /nonhandwritten/], ['physical tests exceed production', { budget: undefined, productionbudget: 3, tests: [testFile] }, /^REGRESSION test_proportion app 0 -> 1$/m],
 ]) adoption(name, async (f, base) => {
+  f.edit(changes);
   if (fields.tests) f.put(testFile, three + 'extra\n');
-  match(messages(await policy(f, base, fields.tests ? 'fail' : 'unknown', fields)), detail);
-  await policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
+  match(messages(await policy(f, base, fields.tests || changes ? 'fail' : 'unknown', fields)), detail);
+  if (!changes) await policy(f, base, 'pass', fields.tests ? { nonhandwritten: [testFile] } : undefined);
 });
 for (const tip of [true, false]) adoption('history: unreadable ' + (tip ? 'tip' : 'ancestor') + ' subtree', async f => {
   const old = f.commit('Old tree', { 'old/deep/file': 'old\n' }), oid = f.git('rev-parse', old + ':old/deep');
