@@ -689,17 +689,15 @@ const punctuation = s => [...Buffer.from(s)].map(b => [6, 4, 2, 0].map(k => '!()
 const attacks = n => [
   ['JS plain', 'javascript', js(n) + '\n'], ['atob', 'javascript', `eval(atob(${JSON.stringify(b64(js(n)))}));\n`], ['hex Buffer', 'javascript', `eval(Buffer.from(${JSON.stringify(hex(js(n)))},"hex").toString());\n`],
   ['punctuation-only string', 'javascript', `eval(d(${JSON.stringify(punctuation(js(n)))}));\n`], ['hex in a text file', 'text', hex(js(n)) + '\n'],
-  ['JS reads its //! comments', 'javascript', `eval(require('fs').readFileSync(__filename,'utf8').split('\\n').filter(l=>l.startsWith('//!')).map(l=>l.slice(3)).join(';'));\n` + js(n).split(';').map(row => '//!' + row).join('\n') + '\n'],
   ['JS reads its block comment', 'javascript', `eval(require('fs').readFileSync(__filename,'utf8').split('/*!')[2].split('*/')[0]);\n/*!${js(n)}*/\n`],
   ['identifier payload', 'javascript', `function _${hex(js(n))}(){};eval(Buffer.from(_${hex(js(n))}.name.slice(1),'hex')+'');\n`], ['BigInt payload', 'javascript', `eval(Buffer.from(0x${hex(js(n))}n.toString(16),'hex')+'');\n`],
   ['Bash plain', 'bash', sh(n) + '\n'], ['xxd pipe', 'bash', `echo ${hex(sh(n))} | xxd -r -p | bash\n`],
-  ['Bash reads its #!! comments', 'bash', `eval "$(sed -n 's/^#!!//p' "$0")"\n` + sh(n).split('; ').map(row => '#!!' + row).join('\n') + '\n'],
 ];
-const charged = { 50: [150, 68, 105, 200, 99, 170, 162, 209, 106, 100, 66, 108], 5000: [15000, 7410, 11118, 22225, 11112, 15020, 15012, 22235, 11119, 10000, 7366, 10008] };
+const charged = { 50: [150, 68, 105, 200, 99, 150, 209, 106, 100, 66], 5000: [15000, 7410, 11118, 22225, 11112, 15000, 22235, 11119, 10000, 7366] };
 for (const n of [50, 5000]) test('charge grows with the body: ' + n + ' statements', async () => {
   const rows = attacks(n), charges = await Promise.all(rows.map(([, lang, source]) => charge(lang, source)));
   deepEqual(charges, charged[n]);
-  rows.forEach(([name], index) => { if (!name.endsWith('plain')) ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 9 ? 0 : 9], name); });
+  rows.forEach(([name], index) => { if (!name.endsWith('plain')) ok(charges[index] >= 0.45 * charges[name.startsWith('JS') || index < 8 ? 0 : 8], name); });
 });
 const quote = s => "'" + s.replaceAll("'", "'\\''") + "'", program = js(50), script = sh(50);
 const quotedProgram = quote(program), quotedScript = quote(script);
@@ -730,12 +728,16 @@ const layouts = [
   ['bash', 'echo "a b" | grep c\nfor x in 1 2; do echo $x; done\n', 'echo   "a b" \\\n  | grep c\n\nfor x in 1 2\ndo\n  echo $x\ndone\n'], ['python', 'f(1, [2, 3])\nx = {"a": 1}\n', 'f(1,\n  [2,\n   3])\n\nx = {\n    "a": 1\n}\n'],
   ['toml', 'a = [1, 2]\n[t]\nb = "c d"\n', 'a = [\n  1,\n  2,\n]\n\n\n[t]\nb   =   "c d"\n'], ['yaml', 'a: [1, 2]\nb: c d\n', 'a:\n  - 1\n  - 2\nb:   c d\n'], ['json', '{"a":[1,2],"b":"c d"}', '{\n  "a": [\n    1,\n    2\n  ],\n  "b": "c d"\n}\n'],
 ];
-layouts.push(...[...layouts.slice(0, 5), ['kotlin', 'f(1)\n'], ['rust', 'fn f() {}\n'], ['jq', '.a\n'], ['gitignore', 'a/\n']].map(([lang, code]) => {
-  const note = (/^[kr]|^javas/.test(lang) ? '/*%*/\n' : '#%\n').replace('%', ' why'.repeat(300));
-  return [lang, code, note + code + note];
-}));
+layouts.push(['javascript', scorerSource.replace(/^ *\/\/.*/gm, ''), scorerSource]);
 test('ordinary layout preserves charge', async () => {
   for (const [lang, compact, spread] of layouts) equal(await charge(lang, spread), await charge(lang, compact), lang);
+});
+test('code hidden in comments costs as plain code', async () => {
+  const sed = 'eval "$(sed -n s/^#!!//p ', read = at => 'eval(require("fs").readFileSync(' + at + ') + "")';
+  for (const [lang, mark, ...rows] of [['bash', '#!!', sed + '$0)"', 'f=$0\n' + sed + '$f)"', 'eval "$(cut -c4- $0)"', 'eval "$(perl -pe s/^#!!// $0)"', sed + 'r1.sh)"'], ['toml', '#!!', 'a = 1'], ['yaml', '#!!', 'a: 1'], ['jq', '#!!', '.a'], ['gitignore', '#!!', 'a/'], ['kotlin', '//', 'f(1)'], ['rust', '//', 'fn f() {}'],
+    ['javascript', '//!', read('__filename'), read('new URL(import.meta.url)'), 'const me = import.meta.filename;\n' + read('me'), read('process.argv.at(1)')],
+    ['python', '#!!', 'me = __file__\nexec(open(me).read()[3:])', 'import inspect, sys\nexec(inspect.getsource(sys.modules[__name__])[3:])']])
+    for (const row of rows) equal(await charge(lang, row + script.replace(/^|; /g, '\n' + mark) + '\n'), 100, row);
 });
 test('leaf charges', async () => {
   const raw = '...............\\U00110000';
@@ -847,7 +849,7 @@ test('leaf charges', async () => {
       [' '],
       ["'" + raw + "'", 2],
       ["%YAML 1.1\n---\na: &x 100000000000000000000000000000000\nb: *x\nc: 1:2", 10],
-      ["# c", 0], ["# note\u2028---", 1],
+      ["# c"], ["# note\u2028---", 1],
       ["- {y}", 2],
     ],
     json: [
@@ -979,7 +981,7 @@ scenario('a shebang selects the grammar and the charge', f => {
     'src/py': '#!/usr/bin/env python3\n' + list, 'src/jq': '#!/usr/bin/env jq\n' + list,
   });
   f.put('src/f.rs', 'fn f(){}');
-  const exact = 47;
+  const exact = 49;
   f.alter(defaultBudget, 'budget = ' + exact); doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
   f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
 });

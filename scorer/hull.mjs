@@ -185,7 +185,7 @@ const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString
 const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
-// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a file with a pinned grammar charges its named leaves, and comments only in a file that reads itself.
+// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a pinned grammar charges named leaves, or comments if more.
 const parserOf = lang => once(lang, async () => {
   const { Parser, Language } = need(pinned('web-tree-sitter')), parser = (await once('init', () => Parser.init()), new Parser());
   parser.setLanguage(await Language.load(pinned(Object.keys(pins).find(spec => spec.endsWith('/tree-sitter-' + lang + '.wasm')))));
@@ -396,8 +396,7 @@ function yamlCharge(source, notes) {
   return (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-const selfRead = /^(?=.*?(__file|import\.meta|argv\[[01]\]|file!|\$\{?(0|BASH_SOURCE)))(?=.*?(\b(read|open|cat|sed|awk|grep|head|tail|include_)|<))/im;
-export const charge = async (lang, source, recovery, notes = []) => Math.max(await grammarCharge(lang, source, recovery, notes) + (selfRead.test(source) ? cost(notes.join(' ')) : 0),
+export const charge = async (lang, source, recovery, notes = []) => Math.max(await grammarCharge(lang, source, recovery, notes), cost(notes.join(' ')),
   Math.ceil(notes.reduce((bytes, note) => bytes - Buffer.byteLength(note), Buffer.byteLength(source)) / 16));
 async function grammarCharge(lang, source, recovery, notes) {
   if (lang === 'text') return cost(source);
