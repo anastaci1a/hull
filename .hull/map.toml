@@ -13,5 +13,5 @@ deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []
 budget = 18965 # Proposed unsigned budget in tokens: the measured use with the signed testexcess edge.
-testexcess = 4475
+testexcess = 4683
 page = "skill/SKILL.md"
