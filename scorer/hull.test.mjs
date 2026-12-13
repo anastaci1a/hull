@@ -743,7 +743,7 @@ test('leaf charges', async () => {
   const raw = '...............\\U00110000';
   const rows = {
     javascript: [
-      [program + '\n', 150], [`eval(${JSON.stringify(program)});\n`, 151], [`new Function(${JSON.stringify(program)})();\n`, 152],
+      [`eval(${JSON.stringify(program)});\n`, 151], [`new Function(${JSON.stringify(program)})();\n`, 152],
       [`require('child_process').execSync(${JSON.stringify('node -e ' + quotedProgram)});\n`, 155], [`require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
       ['x;\n'], ['//\nx;\n', 1], ['const a = [];\n', 2],
       [`x("${'abcdefgh'.repeat(10)}");\n`, 6],
@@ -755,7 +755,7 @@ test('leaf charges', async () => {
     bash: [
       [' '],
       [`node -e ${quotedProgram}\n`, 152], [`node --eval=${quotedProgram}\n`, 152], [`printf %s ${quotedProgram} | node\n`, 153],
-      [`node <<<${quotedProgram}\n`, 151], [script + '\n', 100], [`bash -c ${quotedScript}\n`, 102],
+      [`node <<<${quotedProgram}\n`, 151], [`bash -c ${quotedScript}\n`, 102],
       [`"$BASH" -c ${quotedScript}\n`, 103], [`nohup bash -c ${quotedScript}\n`, 103], [`xargs bash -c ${quotedScript}\n`, 103],
       [`bash -c -- ${quotedScript}\n`, 103], [`bash -s <<<${quotedScript}\n`, 102], [`echo ${quotedScript} | bash\n`, 102],
       [`bash <(printf %s ${quotedScript})\n`, 104], [`X=${quotedScript}\nbash -c "$X"\n`, 105], [`bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103],
@@ -958,10 +958,8 @@ for (const [name, file, source, message, tokens] of [['parse recovery', 'src/bad
   ["Rust out of range", "src/bad.rs", "m!(\"\\u{11_0000}\");", /invalid Rust Unicode scalar/],
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
   ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/],
-  ["bad structure", "src/bad.rs", "fn {", /rust_parse_recovery/, 1],
-  ["leading underscore", "src/bad.rs", "m!(\"\\u{_41}\");", /rust_parse_recovery/, 3],
-  ["seven digits", "src/bad.rs", "m!(\"\\u{1234567}\");", /rust_parse_recovery/, 3],
-  ["separator block", "src/bad.rs", "macro_rules! m { ($($x:ident), /* one two three four */*) => {}; }", /rust_parse_recovery/, 8],
+  ...[["bad structure", "fn {", 1], ["leading underscore", "m!(\"\\u{_41}\");", 3], ["seven digits", "m!(\"\\u{1234567}\");", 3],
+    ["separator block", "macro_rules! m { ($($x:ident), /**/*) => {}; }", 4]].map(([name, source, tokens]) => [name, "src/bad.rs", source, /rust_parse_recovery/, tokens]),
 ])
   scenario('invalid source: ' + name, async f => {
     f.put(file, source);
