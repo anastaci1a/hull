@@ -522,7 +522,7 @@ for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their
   f.put('.git/index', 'damaged index\n');
   deepEqual([[fail.base.tree, fail.candidate.tree], fail.checker, fail.base.map, fail.candidate.map, fail.paths],
     [trees, checker, sha256(policy), sha256(f.read(mapFile)), [mapFile, spec]]);
-  deepEqual(fail.deltas, { app: delta(exempt ? 0 : 3, 0, 3), project: delta(2) });
+  deepEqual(fail.deltas, { app: delta(exempt ? 0 : 3, 0, 3), project: delta() });
   deepEqual([fail.base.findings, fail.candidate.findings], [{}, {}]);
   deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [zero, null, null]);
   f.check('unknown');
@@ -730,6 +730,10 @@ const layouts = [
   ['bash', 'echo "a b" | grep c\nfor x in 1 2; do echo $x; done\n', 'echo   "a b" \\\n  | grep c\n\nfor x in 1 2\ndo\n  echo $x\ndone\n'], ['python', 'f(1, [2, 3])\nx = {"a": 1}\n', 'f(1,\n  [2,\n   3])\n\nx = {\n    "a": 1\n}\n'],
   ['toml', 'a = [1, 2]\n[t]\nb = "c d"\n', 'a = [\n  1,\n  2,\n]\n\n\n[t]\nb   =   "c d"\n'], ['yaml', 'a: [1, 2]\nb: c d\n', 'a:\n  - 1\n  - 2\nb:   c d\n'], ['json', '{"a":[1,2],"b":"c d"}', '{\n  "a": [\n    1,\n    2\n  ],\n  "b": "c d"\n}\n'],
 ];
+layouts.push(...[...layouts.slice(0, 5), ['kotlin', 'f(1)\n'], ['rust', 'fn f() {}\n'], ['jq', '.a\n'], ['gitignore', 'a/\n']].map(([lang, code]) => {
+  const note = (/^[kr]|^javas/.test(lang) ? '/*%*/\n' : '#%\n').replace('%', ' why'.repeat(300));
+  return [lang, code, note + code + note];
+}));
 test('ordinary layout preserves charge', async () => {
   for (const [lang, compact, spread] of layouts) equal(await charge(lang, spread), await charge(lang, compact), lang);
 });
@@ -739,10 +743,10 @@ test('leaf charges', async () => {
     javascript: [
       [program + '\n', 150], [`eval(${JSON.stringify(program)});\n`, 151], [`new Function(${JSON.stringify(program)})();\n`, 152],
       [`require('child_process').execSync(${JSON.stringify('node -e ' + quotedProgram)});\n`, 155], [`require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
-      ['//' + raw.slice(2), 2], ['x;\n'], ['// one two three\nx;\n', 4], ['const a = [];\n', 2],
+      ['x;\n'], ['//\nx;\n', 1], ['const a = [];\n', 2],
       [`x("${'abcdefgh'.repeat(10)}");\n`, 6],
       [`${'q'.repeat(160)};\n`, 11],
-      ["`................${x}`; `a${x}b`; 'a'-'b'; f('a'/*c*/+'b')", 10],
+      ["`................${x}`; `a${x}b`; 'a'-'b'; f('a'/*c*/+'b')", 9],
       ["`\\7${o}\\b00O`;\n.1_0;\n/qqqqqqqqqqqqqqq/", 7],
       ["", 0], ["\u00a0".repeat(8) + ";", 2], ["\ufeffx;  \t\t\r\r\n\n\n   ", 2],
     ],
@@ -755,14 +759,14 @@ test('leaf charges', async () => {
       [`bash <(printf %s ${quotedScript})\n`, 104], [`X=${quotedScript}\nbash -c "$X"\n`, 105], [`bash <<'EOF'\n${script.replaceAll('; ', '\n')}\nEOF\n`, 103],
       ["'" + raw + "'", 2],
       ["cat ${a//} <<!\n...........\\\n\\\\.\\\\\\x4\\\n1\n!\n\".............\\\\\\\\\\\n\\\nx41\" a\\\\\\\n\\\\\\\nb $?${#}\n", 14],
-      ["echo $'...............\\\\x21' # note here\n", 5],
+      ["echo $'...............\\\\x21' # note here\n", 3],
       ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 27],
       ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 20],
-      ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 33],
+      ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 31],
       ["local y=\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀$'\\q'\n$'\\11\\11'\n$'a\\U4b'\n$'a\\x4b'\n$'f\\xfff'\n$'😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀'\n\"qqqqqqqqqqqqqqq\\\"\"\n\"qqqqqqqqqqqqqqq\\$\"\n$'qqqqqqqqqqqqqqqq\\''\n$'qqqqqqqqqqqqqqqq\\?'", 22],
       ["o\\ \\ \\ \\ \\ \\ \\ \\ \n'1\\1'\n$'\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n'\n$'a\\bb'\n$'a\\Eb'\n$'a\\vb'\n\"x\\x\"\n$'a\\\\\\f\\nb\\\\\\tc\\\\\\nd\\\\\\r\\ne'\n$'aaaaaaaaaaaaaaaa\\a'\n$'eeeeeeeeeeeeeeee\\e'", 20],
       ["$'qqqqqqqqqqqqqqqq\\\"'\n$'a\\uDFFFb'\n$'qqqqqqqqqqqqqqqq\\u4'\n$'1\\4\\U1F600'\n\"q$(f)q\"\nt<<\"END\"\nqqqqqqqqqqqqqq\\`\nEND\nt<<\\END\nqqqqqqqqqqqqqq\\`\nEND\nt<<END\nqqqqqqqqqqqqqqqq\\\\\nEND\nt<<END\nqqqqqqqqqqqqq\\\n  \nEND", 29],
-      ["#!/bin/sh\n[[ a ]]\n\nt<<END\nqqqqqqqqqqqqqqq\\`\nEND", 8],
+      ["#!/bin/sh\n[[ a ]]\n\nt<<END\nqqqqqqqqqqqqqqq\\`\nEND", 6],
     ],
     text: [
       [program + '\n', 150], [script.replaceAll('; ', '\n') + '\n', 100],
@@ -786,19 +790,13 @@ test('leaf charges', async () => {
     python: [
       ["r'" + raw + "'", 2], ["rb'" + raw + "'", 2],
       ["('a' b'b')+'c'; r'\\n a'; f'a {y} b'; ('a' \\\n)+'b'", 10],
-      ["(\"\\U0.2.5e+7\"'\\n\\7')\n((''#\n'')+'')\n\"T\\bF\\aG\"\n(R\"\\0v\"\"\\101\\r0\"\"\")\n(fb''+'')\n(bf''+'')\n('')+(rb'+''')\n'5\\u{0}'''\n(' \\ \\ \\ ''\\ \\ \\ \\ \\ ')\n('\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n')\n''\"E\\v1\"", 22],
-      ["(Br'''''')+(b'''\\e\\u{F600}0''')\n(''#c d\n\"2.5+٣٤\\ \\f\")\n('')\n(f\"7{y}\")+(\"5\")\n('E\\n'\"1\")\n(\"q\\t2\")(\"\")\n(\"\"#\n\"\\71U\"\"\")\n(\"\")(\"\\u{41\\f0\")\n''\"\"", 22],
+      ["(\"\\U0.2.5e+7\"'\\n\\7')\n((''#\n'')+'')\n\"T\\bF\\aG\"\n(R\"\\0v\"\"\\101\\r0\"\"\")\n(fb''+'')\n(bf''+'')\n('')+(rb'+''')\n'5\\u{0}'''\n(' \\ \\ \\ ''\\ \\ \\ \\ \\ ')\n('\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n')\n''\"E\\v1\"", 21],
+      ["(Br'''''')+(b'''\\e\\u{F600}0''')\n(''#c d\n\"2.5+٣٤\\ \\f\")\n('')\n(f\"7{y}\")+(\"5\")\n('E\\n'\"1\")\n(\"q\\t2\")(\"\")\n(\"\"#\n\"\\71U\"\"\")\n(\"\")(\"\\u{41\\f0\")\n''\"\"", 19],
       ["('''\\t0\\r\\t\\v{''')+(B\"\\U0001F600\")\n('')(\"u\\e0\")", 5],
     ],
     rust: [
       [' '], [' '.repeat(17), 2],
       ["fn f(){}", 3],
-      ["/// one\nfn f(){}", 4],
-      ["/// one two three\nfn f(){}", 6],
-      ["/// a\\u{41}b\nfn f(){}", 7],
-      ["/// a u 41 b\nfn f(){}", 7],
-      ["// a\\u{41}b\nfn f(){}", 7],
-      ["/*! a\\u{41}b /* x */ */ fn f(){}", 8],
       ["macro_rules! m { ($x:expr) => { f($x,$x) } } m!(\"\"); m!(\"\");", 10],
       ["#[cfg(feature=\"fast\")] fn f<'a>(x:&'a str){}", 9],
       ["fn f(){m!(+ + + +);}", 4],
@@ -819,15 +817,12 @@ test('leaf charges', async () => {
       ["fn f(){}                                                         ", 5],
       ["const LAST: char = '\\u{10_FFFF}';", 3],
       ["const NAME: &str = \"\\u{4_1} \\u{4_1}\";", 4],
-      ["/** a\\u{41}b */ fn f(){}", 7],
-      ["//! crate\n/*! inner */ /** outer */ /* nested /* child */ end */ fn f(){}", 9],
+      ["///\n//!\n/*!*/ /** */ /* /* */ */ fn f(){}", 3],
       ["m!(r\"\");", 2],
       ["m!(b\"\");", 2],
       ["m!(c\"\");", 2],
-      ["/// a\\u{4_1}b\nfn f(){m!(r#\"a\\u{4_1}b\"#,\"\\u{4_1}\");}", 12],
-      ["macro_rules! m { ($($x:ident), // one two three four\n*) => {}; }", 4],
-      ["macro_rules! m { ($($x:ident)/* one two three four */ ,*) => {}; }", 8],
-      ["macro_rules! m { ($($x:ident) // one two three four\n,*) => {}; }", 4],
+      ["fn f(){m!(r#\"a\\u{4_1}b\"#,\"\\u{4_1}\");}", 8],
+      ["macro_rules! m { ($($x:ident)/* */ , //\n*) => {}; }", 4],
       ['macro_rules! m { ($($x:ident)"one two three four"*) => {}; }', 4],
       ["macro_rules! m { ($($x:ident) and *) => {}; }", 4],
       ...['b', 'c'].map(prefix => ['m!(' + prefix + '"abcdefghijklmno\r\n");', 2]),
@@ -836,7 +831,7 @@ test('leaf charges', async () => {
       [' '],
       ['"""' + raw + '"""', 2],
       ["val a = \"\"\"raw\\n\"\"\"\nval b = \"x $y z\"\nval c = 1L + 0xFF", 14],
-      ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 11],
+      ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 10],
     ],
     toml: [
       ["v='" + raw + "'", 3],
@@ -852,7 +847,7 @@ test('leaf charges', async () => {
       [' '],
       ["'" + raw + "'", 2],
       ["%YAML 1.1\n---\na: &x 100000000000000000000000000000000\nb: *x\nc: 1:2", 10],
-      ["# c"], ["# note\u2028---", 2],
+      ["# c", 0], ["# note\u2028---", 1],
       ["- {y}", 2],
     ],
     json: [
@@ -984,7 +979,7 @@ scenario('a shebang selects the grammar and the charge', f => {
     'src/py': '#!/usr/bin/env python3\n' + list, 'src/jq': '#!/usr/bin/env jq\n' + list,
   });
   f.put('src/f.rs', 'fn f(){}');
-  const exact = 57;
+  const exact = 47;
   f.alter(defaultBudget, 'budget = ' + exact); doesNotMatch(f.expect(0, 'init').stdout, /budget_overrun/);
   f.alter('budget = ' + exact, 'budget = ' + (exact - 1)); match(f.expect(0, 'init').stdout, /structure\/budget_overrun "app" \d+ tokens > \d+/);
 });

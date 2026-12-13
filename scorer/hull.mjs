@@ -185,7 +185,7 @@ const text = (files, file) => regularFile(file, files.get(file)?.bytes).toString
 const contentId = file => file?.bytes ? digestOf(file) : file?.gitlink ?? file?.linkHash;
 const fileId = file => file && file.mode + ':' + contentId(file);
 const union = (before, after) => new Set([...(before?.keys() ?? []), ...after.keys()]);
-// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a file with a pinned grammar charges its named leaves.
+// Token measure. Each charged text costs max(lexical words, ceil(static UTF-8 bytes / 16)); a file with a pinned grammar charges its named leaves, and comments only in a file that reads itself.
 const parserOf = lang => once(lang, async () => {
   const { Parser, Language } = need(pinned('web-tree-sitter')), parser = (await once('init', () => Parser.init()), new Parser());
   parser.setLanguage(await Language.load(pinned(Object.keys(pins).find(spec => spec.endsWith('/tree-sitter-' + lang + '.wasm')))));
@@ -250,7 +250,7 @@ function stringKind(node, lang) {
 async function literal(node, lang, holes) {
   if (node.type === 'concatenated_string' || node.type === 'parenthesized_expression' || node.type === 'grouping' || addition.has(node.type)) {
     let text = '';
-    for (const child of node.namedChildren) if (comment(child)) holes.push(child); else if (child.type !== 'concatenating_space') text += await literal(child, lang, holes);
+    for (const child of node.namedChildren) if (!comment(child) && child.type !== 'concatenating_space') text += await literal(child, lang, holes);
     return text;
   }
   const inner = node.namedChildren.filter(child => holeTypes.has(child.type));
@@ -270,15 +270,12 @@ async function literal(node, lang, holes) {
   return cdecode(text.slice(1, -1));
 }
 async function walk(node, lang) {
-  if (lang === 'rust') {
-    if (comment(node)) return Math.max(1, payloadCost(node.text));
-    if (['string_literal', 'raw_string_literal', 'char_literal'].includes(node.type)) return rustLiteral(node);
-  }
-  if (comment(node)) return lit(node.text);
+  if (comment(node)) return 0;
+  if (lang === 'rust' && ['string_literal', 'raw_string_literal', 'char_literal'].includes(node.type)) return rustLiteral(node);
   if (textAtoms.has(node.type) || (lang !== 'rust' && addition.has(node.type) && stringKind(node, lang))) {
     const holes = [];
-    let total = lit(await literal(node, lang, holes), holes.filter(child => !comment(child)).length);
-    for (const hole of holes) total += comment(hole) ? lit(hole.text) : Math.max(1, await leaves(hole, lang));
+    let total = lit(await literal(node, lang, holes), holes.length);
+    for (const hole of holes) total += Math.max(1, await leaves(hole, lang));
     return total;
   }
   if (scalars[lang]?.has(node.type) || node.type === 'regex' || node.type === 'bare_key') return lit(node.text);
@@ -354,9 +351,8 @@ function bashCharge(source, root) {
       for (const child of [...inner].reverse()) text = text.slice(0, child.startIndex - node.startIndex) + '\0' + text.slice(child.endIndex - node.startIndex);
       units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'), inner.length)]);
       inner.forEach(visit);
-    } else if (comment(node)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
-    else if (node.childCount) node.children.forEach(visit);
-    else if (node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
+    } else if (node.childCount) node.children.forEach(visit);
+    else if (!comment(node) && node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
   }
   visit(root);
   const all = [...units, ...words, ...empty.map(([from, to]) => [from, to, 1])];
@@ -386,7 +382,7 @@ function ansi(source) {
   const bytes = Buffer.concat(chunks);
   try { return bytes.includes(0) ? undefined : utf8.decode(bytes); } catch { return undefined; }
 }
-function yamlCharge(source) {
+function yamlCharge(source, notes) {
   const { parseDocument, isAlias, isScalar, isMap, Lexer } = yaml(), document = parseDocument(source, { version: '1.2', schema: 'core', intAsBigInt: true });
   assert.equal(document.errors.length + document.warnings.length, 0, 'refuse: yaml parse recovery');
   const value = node => {
@@ -396,17 +392,18 @@ function yamlCharge(source) {
     if (isScalar(node)) return anchor + lit(String(node.value));
     return anchor + (isMap(node) ? node.items.reduce((sum, pair) => sum + value(pair.key) + value(pair.value), 0) : node.items.reduce((sum, item) => sum + value(item), 0));
   };
-  let total = 0;
-  for (const token of new Lexer().lex(source)) if (token[0] === '#') total += lit(token);
-  return total + (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
+  for (const token of new Lexer().lex(source)) if (token[0] === '#') notes.push(token);
+  return (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-export const charge = async (lang, source, recovery) => Math.max(await grammarCharge(lang, source, recovery), Math.ceil(Buffer.byteLength(source) / 16));
-async function grammarCharge(lang, source, recovery) {
+const selfRead = /^(?=.*?(__file|import\.meta|argv\[[01]\]|file!|\$\{?(0|BASH_SOURCE)))(?=.*?(\b(read|open|cat|sed|awk|grep|head|tail|include_)|<))/im;
+export const charge = async (lang, source, recovery, notes = []) => Math.max(await grammarCharge(lang, source, recovery, notes) + (selfRead.test(source) ? cost(notes.join(' ')) : 0),
+  Math.ceil(notes.reduce((bytes, note) => bytes - Buffer.byteLength(note), Buffer.byteLength(source)) / 16));
+async function grammarCharge(lang, source, recovery, notes) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(entity[1] === 'x' || entity[1] === 'X' ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
-  if (lang === 'yaml') return yamlCharge(source);
+  if (lang === 'yaml') return yamlCharge(source, notes);
   if (lang === 'json') {
     JSON.parse(source);
     const total = node => node.type === 'ObjectExpression' ? node.properties.reduce((sum, pair) => sum + total(pair.key) + total(pair.value), 0)
@@ -420,6 +417,8 @@ async function grammarCharge(lang, source, recovery) {
       return cost(source);
     }
     assert(!tree.rootNode.hasError, 'refuse: ' + lang + ' parse recovery');
+    const find = node => comment(node) ? notes.push(node.text) : node.children.forEach(find);
+    find(tree.rootNode);
     return lang === 'bash' ? bashCharge(source, tree.rootNode) : await walk(tree.rootNode, lang);
   } finally { tree.delete(); }
 }
