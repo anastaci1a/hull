@@ -959,7 +959,7 @@ for (const [name, file, source, message, tokens] of [['parse recovery', 'src/bad
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
   ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/],
   ...[["bad structure", "fn {", 1], ["leading underscore", "m!(\"\\u{_41}\");", 3], ["seven digits", "m!(\"\\u{1234567}\");", 3],
-    ["separator block", "macro_rules! m { ($($x:ident), /**/*) => {}; }", 4]].map(([name, source, tokens]) => [name, "src/bad.rs", source, /rust_parse_recovery/, tokens]),
+    ["separator block", "macro_rules! m { ($($x:ident), /* one two three four */*) => {}; }", 8]].map(([name, source, tokens]) => [name, "src/bad.rs", source, /rust_parse_recovery/, tokens]),
 ])
   scenario('invalid source: ' + name, async f => {
     f.put(file, source);

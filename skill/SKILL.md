@@ -16,9 +16,9 @@ Count static words. Charge at least ceil(UTF-8 bytes / 16) per static value and 
 
 An inherited gitlink pin delegates content review to the child repository. Any change to a root .gitmodules name or its entry, including case variants, requires fresh parent review for the pins that remain. If a base tree is malformed, have the parent reviewer accept the repaired tree out of band as the new baseline.
 
-Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero.
+Bash files need shfmt v3.12.0 at HULL_SHFMT or on PATH. Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero. Comments are free up to the file's own visible code size: each file pays the larger of its code, its comments and its code bytes.
 
-Rust parse recovery records a finding and charges the file as text. Macro repetition separators (literals or identifiers) and line comments on either side can lose their payload charge.
+Rust parse recovery records a finding and charges the file as text.
 
 In an owner's nonhandwritten list, name reviewed regular generated or vendor files within its paths. Use exact repository-relative names. Exemptions affect only the total charge. Review replacements and approve new exemptions at baseline.
 
