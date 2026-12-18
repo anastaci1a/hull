@@ -24,18 +24,21 @@ const scorer = path.join(import.meta.dirname, 'hull.mjs'), scorerSource = source
 const mapFile = '.hull/map.toml', appPage = 'docs/app.md', projectPage = 'docs/project.md';
 const scoreFile = '.hull/score.json', main = 'src/main.js', testFile = 'src/spec.js', production = 'production = ["src/main.js"]';
 const mainBody = 'const enabled = true;\n';
-const appBody = '# Application\n\n## Features\n', projectTitle = '# Project\n\n';
+const sections = (deps, names = 'None.') => '## Purpose\n\nFixture.\n\n## Usage\n\n```sh\nnpm test\n```\n\n## Interface\n\n' + names + '\n\n## Dependencies\n\n' + deps + '\n\n## Outputs\n\nNone.\n\n';
+const appBody = '# Application\n\n' + sections('`project` `store` `archive`', '`npm test` `store.read`') + '## Features\n', projectTitle = '# Project\n\n' + sections('`project` `store`', '`npm test` `project.read` `project.write` `store.read` `store.peek`');
+const stampOf = files => sha256(files.map(([file, body]) => JSON.stringify([file, sha256('100644:' + sha256(body))]) + '\n').join(''));
 const field = (key, value) => key + ' = ' + (Array.isArray(value) ? '[' + value.map(item => JSON.stringify(item)).join(', ') + ']' : JSON.stringify(value));
 const defaultBudget = 'budget = 20', appPageField = field('page', appPage), projectPageField = field('page', projectPage);
 function component(name, fields) {
   const defaults = { role: name, production: [], tests: [], commands: [], config: [], names: [], deps: [], public: [], uses: [], budget: 20 };
+  defaults.stamp = stampOf((fields.production ?? []).filter(file => file === main).map(file => [file, mainBody]));
   const rows = Object.entries({ ...defaults, ...fields }).map(([key, value]) => value === undefined ? '' : field(key, value));
   return '\n[components.' + name + ']\n' + rows.join('\n') + '\n';
 }
 const appFields = { paths: ['src/**'], production: [main], commands: ['npm test'], config: ['app.mode'], deps: ['project'], page: appPage };
 const projectFields = { paths: ['docs/**', '.hull/**', '.gitignore'], names: ['project.read', 'project.write'], public: ['name:project.read'], budget: 400, page: projectPage };
 const fixtureMap = (app = {}, project = {}, [caller = 'app', provider = 'project'] = []) => 'docs = [\n  "docs/**", # maintained pages\n]\n' + component(caller, { ...appFields, ...app }) + (project ? component(provider, { ...projectFields, ...project }) : '');
-const map = fixtureMap(), checker = sha256(scorerSource);
+const map = fixtureMap(), checker = sha256(scorerSource), appStamp = field('stamp', stampOf([[main, mainBody]]));
 const budgetEdge = (f, parent, candidate, changes) => ({ parent, candidate, tree: f.git('rev-parse', candidate + '^{tree}'), checker, changes });
 function signBudget(f, budget, valid = true) {
   const body = JSON.stringify(budget) + ' Approved fixture cap', signature = valid ? sign(null, Buffer.from(body), privateKey).toString('base64') : 'AAAA';
@@ -45,9 +48,6 @@ const delta = (total = 0, production = 0, tests = 0) => ({ total, production, te
 const zero = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: 2 }, coverage = uncheckedCallerInventories => ({ basis: 'declared', uncheckedCallerInventories });
 const three = 'one\ntwo\nthree\n';
 const guide = 'docs/guide.md', manual = 'docs/manual.md', inert = 'src/LICENSE';
-const fresh = (...rows) => '\n[freshness]\n' + rows.join('\n') + '\n';
-const row = (page, ...inputs) => field(JSON.stringify(page), ['', ...inputs]);
-const stamp = (f, ...pages) => f.expect(0, 'stamp', ...pages);
 const importFault = ([operation, target, error], projected) => ['--import', 'data:text/javascript,' + encodeURIComponent(`
   import fs from 'node:fs';
   const [method, member] = ${JSON.stringify(operation.split('.'))}, owner = member ? fs[method] : fs, key = member ?? method, original = owner[key];
@@ -94,9 +94,10 @@ const scenario = (name, run) => test(name, t => {
   const baseline = changes => commit('Install baseline', changes);
   const review = (base, outcome, changes, message = 'Install baseline', fault) => { commit(message, changes); return check(outcome, base, undefined, fault); };
   const index = (mode, oid, file) => git('update-index', '--add', '--cacheinfo', [mode, oid, file].join(','));
+  const stamp = (...pages) => expect(0, 'stamp', ...pages);
   git('init', '-q', '--initial-branch=main', '--template=');
   edit({ [mapFile]: map, [main]: mainBody, [appPage]: appBody, [projectPage]: projectTitle + '[App](app.md#features)\n' });
-  return run({ root, runScorer, git, pipeGit, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index }, t);
+  return run({ root, runScorer, git, pipeGit, put, read, recorded, edit, expect, check, commit, alter, baseline, review, index, stamp }, t);
 });
 const padded = name => rows => rows.map(([mode, oid, file]) => [file === name ? '040000' : mode, oid, file]);
 const duplicate = /duplicateEntries/, paddedMode = /zeroPaddedFilemode/;
@@ -136,26 +137,34 @@ const testsField = field('tests', [testFile]);
 const tracked = (before, after) => f => { f.commit('Track fixtures', before); f.edit(after); };
 const use = (...names) => field('uses', names.map(name => 'name:project.' + name));
 const projectDoc = body => projectTitle + body, projectLink = body => put(projectPage, projectDoc(body));
-const feature = (f, base) => f.git('checkout', '-qb', 'feature', base);
+const feature = (f, base) => f.git('checkout', '-qb', 'feature', base), stamped = (f, changes) => (f.edit(changes), f.stamp(appPage, projectPage), {});
 const findings = { structure: [ ['unmapped file', put('misc/file.txt', 'one'), 'unmapped_file'],
   ['duplicate path once per item', alter('"docs/**", ".hull/**"', '"src/**", "src/*", "docs/**", ".hull/**"'),
     ['structure/duplicate_path', 'duplicateOwners/overlapping_paths', 'duplicateOwners/overlapping_paths']], ['duplicate command across owners', alter('commands = []', 'commands = ["npm test"]'), 'duplicateOwners/duplicate_command'], ['duplicate role', alter('role = "project"', 'role = "app"'), 'duplicateOwners/duplicate_role'],
   ['duplicate config across owners', alter('config = []', 'config = ["app.mode"]'), 'duplicateOwners/duplicate_config'], ['duplicate config within an owner', alter('["app.mode"]', '["app.mode", "app.mode"]'), 'duplicate_config'],
-  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter(defaultBudget, 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), 'budget_overrun'], ['budget ignores layout', alter(defaultBudget, 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), null],
+  ['overlap without a matching file', alter('"docs/**", ".hull/**"', '"src/*/unused", "docs/**", ".hull/**"'), 'duplicateOwners/overlapping_paths'], ['budget counts tokens', alter(defaultBudget, 'budget = 2', { [main]: 'first;\nsecond;\nthird;' }), ['budget_overrun', 'docs/page_stale']], ['budget ignores layout', alter(defaultBudget, 'budget = 3', { [main]: 'first;second;\n\n\nthird;' }), 'docs/page_stale'],
   ['recursive patterns include nested files', put('src/one/two/deep.js', 'x'), null], ['overlapping patterns under the same owner', alter('["src/**"]', '["src/**", "src/*"]'), null], ['one segment wildcard stops before nested files', alter('["src/**"]', '["src/*"]', { 'src/nested/deep.js': 'x', 'src/**': 'note' }), 'unmapped_file'],
   ['ignored files stay outside the inventory', f => f.edit({ '.gitignore': 'ignored/\n', 'ignored/red.js': 'x' }), null], ['deleted tracked files leave the inventory', tracked({ 'old.txt': 'x' }, { 'old.txt': null }), null],
   ['a tracked file replaced by a directory counts only its unmapped leaf', tracked({ stray: 'x' }, { stray: null, 'stray/leaf': 'x' }), 'unmapped_file'],
-  ['unknown dependency', alter('deps = ["project"]', 'deps = ["missing"]'), 'unverified_coverage', true], ['unknown use', alter(use(), use('unknown')), 'unverified_coverage', true], ['unowned public name', alter('public = []', 'public = ["name:project.read"]'), 'unverified_coverage', true], ['missing declaration', alter('uses = []\n', ''), 'unverified_coverage', true],
+  ['unknown dependency', alter('deps = ["project"]', 'deps = ["missing"]'), ['unverified_coverage', 'docs/page_name'], true], ['unknown use', alter(use(), use('unknown')), 'unverified_coverage', true], ['unowned public name', alter('public = []', 'public = ["name:project.read"]'), ['unverified_coverage', 'docs/page_name'], true], ['missing declaration', alter('uses = []\n', ''), 'unverified_coverage', true],
   ['public use with dependency', alter(use(), use('read')), null], ['role use stays unresolved', alter(use(), 'uses = ["role:project"]'), 'unverified_coverage', true], ['distinct private use with dependency', alter(use(), use('write', 'write')), 'reachIns/reach_in'], ['public use without dependency', alter('deps = ["project"]\npublic = []\n' + use(), 'deps = []\npublic = []\n' + use('read')), 'reachIns/reach_in'],
 ], docs: [
-  ['missing component page', alter(appPageField, ''), 'missing_page'], ['shared component page keeps its canonical claim', alter(projectPageField, appPageField)], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
-  ['canonical outside docs', alter(appPageField, 'page = "src/page.md"', { 'src/page.md': '# Page\n\n---\nhull_files:\n  - src/missing.js\n---\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
-  ...[['missing H1', '## Features\n'], ['heading jump', '# App\n\n### Features\n']].map(([name, body]) => [name, put(appPage, body), 'prose']), ['tagged JS', put(appPage, appBody + '\n```js\nconst x = 3;\n```\n')], ['hidden formula', put(appPage, appBody + '\n<!-- `x = y` -->\n')],
-  ['math in raw code', put(appPage, '# App\n\n```text\nx = y\n```\n\n## Features\n'), 'prose'], ['display math is recognized', put(appPage, '# App\n\n$$\nx = y\n$$\n\n## Features\n')], ['bad local target', projectLink('[Missing](no.md)\n'), 'link'], ['repository-root links from a nested page', projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), ['link', 'link', 'link']],
+  ['missing component page', alter(appPageField, ''), 'page_missing'], ['shared component page keeps its canonical claim', alter(projectPageField, appPageField), 'page_name'], ['owned auxiliary page', put('docs/orphan.md', '# Orphan\n')], ['unowned Markdown', put('loose/page.md', '# Page\n'), ['structure/unmapped_file', 'orphan_page']], ['owned page outside legacy selectors is checked', put('src/deep/extra.MARKDOWN', '# Extra\n\n[missing](bad)\n'), 'link'],
+  ['canonical outside docs', f => f.edit({ [mapFile]: fixtureMap({ page: 'src/page.md', budget: 25 }), 'src/page.md': appBody + '\n---\nhull_files:\n  - src/missing.js\n---\n' })], ['paragraph limit', put(appPage, appBody + '\n' + 'word '.repeat(60)), 'prose'], ['bullet limit', put(appPage, appBody + '\n- ' + 'word '.repeat(30)), 'prose'], ['table cell limit', put(appPage, appBody + '\n| Header |\n| --- |\n| ' + 'word '.repeat(60) + '|\n'), 'prose'],
+  ...[['missing H1', appBody.replace('# Application\n\n', '')], ['heading jump', appBody.replace('## Features', '#### Features')]].map(([name, body]) => [name, put(appPage, body), 'prose']), ['tagged JS', put(appPage, appBody + '\n```js\nconst x = 3;\n```\n')], ['hidden formula', put(appPage, appBody + '\n<!-- `x = y` -->\n')],
+  ['math in raw code', put(appPage, appBody + '\n```text\nx = y\n```\n'), 'prose'], ['display math is recognized', put(appPage, appBody + '\n$$\nx = y\n$$\n')], ['bad local target', projectLink('[Missing](no.md)\n'), 'link'], ['repository-root links from a nested page', projectLink('[Source](/src/main.js)\n\n[App](/docs/app.md#features)\n\n[Root](/)\n'), ['link', 'link', 'link']],
   ['missing repository-root target', projectLink('[Missing](/src/no.js)\n'), 'link'], ['nonregular Markdown cannot evade selection', f => fs.symlinkSync('main.js',path.join(f.root,'src/alias.md')), 'link'],
   ...[['bad URL escape', '[Malformed](%s)\n'], ['bad anchor', '[App](app.md#absent)\n']].map(([name, body]) => [name, projectLink(body), 'link']),
   ['duplicate heading anchor', f => f.edit({ [appPage]: appBody + '\n## Features\n', [projectPage]: projectDoc('[App](app.md#features-1)\n') })], ['missing image alt', projectLink('![](https://example.test/image.png)\n'), 'link'], ['HTML media links', projectLink('<video src="../src/main.js" poster="missing.png"></video>\n'), 'link'],
-  ['no freshness declaration', put(main, 'changed\n')], ['declared file without stamp', put(mapFile, map + fresh(row(appPage, main))), 'stale_page'], ['missing declared file', put(mapFile, map + fresh(row(appPage, 'src/missing.js'))), 'stale_page'], ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter(projectPageField, 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
+  ['quoted paragraph limit', put(appPage, appBody + '\n> ' + 'word '.repeat(60)), 'prose'], ['inline formula', put(appPage, appBody + '\n\x60x = y\x60\n'), 'prose'], ['directory named like a page', put('docs/notes.md/x.txt', 'x'), 'link'], ['undecodable page', alter(projectPageField, 'nonhandwritten = ["docs/bad.md"]\npage = "docs/project.md"', { 'docs/bad.md': Buffer.from([255]) }), 'link'],
+  ['missing section', put(appPage, appBody.replace('## Purpose', '## Goal')), 'page_section'], ['misplaced section', put(appPage, appBody.replace('## Purpose\n\nFixture.\n\n', '') + '## Purpose\n\nLate.\n'), 'page_section'],
+  ['undocumented dependency', put(appPage, appBody.replace('`project`', 'project')), 'page_name'],
+  ['public name as plain text', put(projectPage, projectTitle.replace('`project.read`', 'project.read')), 'page_name'], ['public name outside Interface', put(projectPage, projectTitle.replace('`project.read`', 'None.') + '`project.read`\n'), 'page_name'],
+  ['unstamped owner', alter(appStamp, 'stamp = ""'), 'page_stale'], ['production edit', put(main, 'changed\n'), 'page_stale'], ['owned file outside production', put('src/note.js', 'x')],
+  // Each body replaces Purpose's text or Usage's example; bodies in brackets still fill the section.
+  ...Object.entries({ 'Fixture.': ['', '<!-- todo -->', '### TBD', '---', '- <!-- todo -->', '> ### TBD', '&nbsp;', '\u3164', '\\*', ['`app`']], '```sh\nnpm test\n```': ['Run npm test.', '```sh\n```', ['- Run:\n\n  ```sh\n  npm test\n  ```']] })
+    .flatMap(([from, bodies]) => bodies.map(body => ['section holding ' + JSON.stringify(body), put(appPage, appBody.replace(from, body)), typeof body === 'string' ? 'page_section' : []])),
+  ...[[], ['command:npm test']].map(names => field('public', names)).map(row => ['undocumented command, ' + row, alter('public = []', row, { [appPage]: appBody.replace('`npm test` ', '') }), 'page_name']),
 ] };
 for (const [category, rows] of Object.entries(findings)) for (const [name, change, kinds, unverified] of rows) scenario(category + ': ' + name, f => {
     change(f);
@@ -167,130 +176,33 @@ for (const [category, rows] of Object.entries(findings)) for (const [name, chang
     deepEqual([emitted, recorded, Object.values(identities).reduce((sum, count) => sum + count, 0)], [expected, score, expected.length]);
     if (unverified) equal(f.check(1).candidate.totals.reachIns, null);
   });
-scenario('freshness: source and child digest changes', f => {
-  f.edit({ [inert]: 'original\n', [mapFile]: map + fresh(row(appPage, main, projectPage), row(projectPage, inert)) });
-  equal(f.check(1).candidate.totals.docs, 2);
-  stamp(f, projectPage, appPage);
-  equal(f.check(1).candidate.findings[linkKey(appPage, 'stale_page')], 1);
-  stamp(f, appPage);
-  f.baseline(); f.check('pass');
-  const stale = () => equal(f.check(1).candidate.findings[linkKey(appPage, 'stale_page')], 1);
-  const original = f.read(main), next = 'src/moved.js';
-  f.put(main, 'changed\n'); stale();
-  f.put(main, null); stale();
-  f.alter(main, next, mapFile, { [next]: original }); stale();
-  f.git('reset', '--hard', 'HEAD'); f.put(next, null);
-  f.put(inert, 'changed\n'); stamp(f, projectPage); stale();
+scenario('stamp rewrites the stamp of each owner of a page', f => {
+  const original = fixtureMap({ stamp: '' }, { stamp: '' }).replaceAll('\n', '\r\n'), file = path.join(f.root, mapFile), mode = 0o640;
+  f.edit({ [mapFile]: original, [guide]: '# Guide\n' }); fs.chmodSync(file, mode);
+  for (const [page, policy] of [[guide, original], [appPage, fixtureMap({ stamp: undefined })]]) { f.put(mapFile, policy); f.expect(1, 'stamp', page); equal(f.read(mapFile), policy); }
+  f.put(mapFile, original); f.expect(0, 'stamp', appPage);
+  deepEqual([f.read(mapFile), fs.statSync(file).mode & 0o777], [original.replace('stamp = ""', appStamp), mode]);
+  f.put(mapFile, fixtureMap({ stamp: '' }, { page: appPage, stamp: '' })); f.expect(0, 'stamp', appPage);
+  equal(f.read(mapFile), fixtureMap({}, { page: appPage }));
 });
-scenario('freshness: atomic map write, same digest for reordered inputs', f => {
-  const original = (map + fresh(row(appPage, main, inert) + ' # first', row(projectPage, main, inert) + ' # second')).replaceAll('\n', '\r\n');
-  const file = path.join(f.root, mapFile), mode = 0o640;
-  f.edit({ [inert]: 'inert\n', [mapFile]: original }); fs.chmodSync(file, mode);
-  f.expect(1, 'stamp', appPage, guide); equal(f.read(mapFile), original);
-  f.expect(0, 'stamp', appPage, '--root', 'src');
-  const stamped = f.read(mapFile), digest = /"([a-f0-9]{64})"/.exec(stamped)[1];
-  deepEqual([stamped.replace(digest, ''), fs.statSync(file).mode & 0o777, f.read(appPage)], [original, mode, appBody]);
-  stamp(f, appPage); equal(f.read(mapFile), stamped);
-  f.alter(row(projectPage, main, inert), row(projectPage, inert, main, inert));
-  stamp(f, projectPage); equal(f.read(mapFile).split(digest).length, 3);
-});
-const appRow = row(appPage, main);
-for (const [name, suffix, prepare, page = appPage] of [
-  ['undeclared page', row(projectPage, main)],
-  ['missing page', row(guide, main), null, guide],
-  ...['src/missing.js', appPage, mapFile].map(input => [input, row(appPage, input)]),
-  ['non-Markdown key', row(main, inert), null, main],
-  ['no input', row(appPage)],
-  ['multiline row', appRow.replace(', ', ',\n')],
-  ['nonliteral digest', appRow.replace('""', '"\\u0061"')],
-  ['duplicate table', appRow + fresh(row(projectPage, main)), null, projectPage],
-  ['duplicate decoded key', appRow + '\n' + appRow.replace('app.md', 'app\\u002emd')],
-  ['symlink input', row(appPage, inert), f => fs.symlinkSync('main.js', path.join(f.root, inert))],
-  ['page through a symlinked directory', appRow, (f, t) => {
-    const docs = path.join(f.root, 'docs'), outside = f.root + '-docs';
-    t.after(() => fs.rmSync(outside, { recursive: true, force: true }));
-    f.commit('Track pages'); fs.renameSync(docs, outside); fs.symlinkSync(outside, docs);
-  }],
-]) scenario('stamp refuses ' + name, (f, t) => {
-  const policy = map + fresh(suffix);
-  prepare?.(f, t); f.put(mapFile, policy); f.expect(1, 'stamp', page);
-  equal(f.read(mapFile), policy);
+scenario('page gate: touched owners clear their page findings', f => {
+  const carried = projectTitle + '[Missing](no.md)\n\n' + 'word '.repeat(60) + '\n';
+  const base = f.baseline({ [appPage]: appBody.replace('## Outputs', '## Notes'), [projectPage]: carried });
+  f.review(base, 'pass', { 'docs/other.md': '# Other\n' }, 'Touch project');
+  match(messages(f.review(base, 'fail', { 'src/note.js': 'x', [projectPage]: carried + '\nEdited.\n' }, 'Touch app and page')),
+    /^NEW docs\/prose (\[\["project"\],"docs\/project.md"\] 0 -> 1)\nNEW docs\/link \1\nNEW docs\/page_section \[\["app"\],"Outputs"\] 0 -> 1$/m);
 });
 const appPaths = '["src/**"]', future = component('future', { paths: ['future/**'], page: appPage });
 const mapEdit = (before, after) => [map, map.replace(before, after)], recursive = before => mapEdit(appPaths, before).reverse();
 const privateUse = { uses: ['name:project.write'] }, publicUse = { uses: ['name:project.read'] };
 const claims = { commands: ['npm test'], config: ['app.mode'] };
 const reduction = (category, counts = '1 -> 0') => [category + ' ' + counts + ' without changing implementation', true];
-const drop = 'LOOSENED drops freshness ', dropped = drop + 'row ' + guide, swapped = drop + 'input ' + guide + ' ' + main;
-for (const [name, page, input, expected, edits, stale, signed] of [
-  ['fresh row drop', guide, null, dropped, {}, false, true],
-  ['stale row drop with production edit', guide, null, dropped, { [main]: 'changed\n' }, true],
-  ['kept page, swapped input', guide, inert, swapped, {}, false, true],
-  ['moved input, dropped', guide, inert, swapped, { [main]: null, 'src/moved.js': mainBody }],
-  ['renamed input', guide, inert, null, { [main]: null, [inert]: mainBody }],
-  ['renamed page, row drop', manual, null, dropped],
-  ['renamed page and row', manual, main],
-  ['renamed page, swapped input', manual, inert, swapped],
-  ['edited rename, row drop', manual, null, null, { [manual]: '# Edited guide\n' }],
-  ['deleted page, retained row', null, main, 'stale_page'],
-  ['two drops and wider paths', guide, null, dropped, {}, false, 'mixed'],
-]) scenario('freshness policy: ' + name, f => {
-  const prose = '# Guide\n', mixed = signed === 'mixed', pages = mixed ? [guide, projectPage] : [guide];
-  f.edit({ [guide]: prose, [inert]: 'license\n', [mapFile]: map + fresh(...pages.map(file => row(file, main))) });
-  if (!stale) stamp(f, ...pages);
-  const base = f.baseline();
-  if (page !== guide) f.edit({ [guide]: null, ...(page && { [page]: prose }) });
-  const policy = mixed ? map.replace(appPaths, '["**"]').replace(defaultBudget, 'budget = 21') : map;
-  f.edit({ [mapFile]: policy + (input ? fresh(row(page ?? guide, input)) : ''), ...edits });
-  if (page && input) stamp(f, page);
-  const drops = mixed ? [expected, drop + 'row ' + projectPage] : expected?.startsWith(drop) ? [expected] : [];
-  const check = (outcome, ref) => {
-    const result = f.check(outcome, ref);
-    deepEqual(result.diagnostics.filter(line => line.startsWith(drop)), drops);
-    equal(result.candidate.findings[linkKey(guide, 'stale_page')], expected === 'stale_page' ? 1 : undefined);
-    equal(result.base.totals.docs, Number(Boolean(stale)));
-    return result;
-  };
-  check(expected ? 1 : 'unknown');
-  const head = f.commit('Edit freshness policy');
-  f.edit({ [guide]: prose, [main]: 'dirty\n', [mapFile]: map });
-  const receipt = check(expected ? 'fail' : 'pass', base);
-  if (!signed) return;
-  const changes = pages.map(file => ['freshness', file, input ? main : null, null]);
-  if (mixed) changes.unshift(['app', 20, 21], ['path', 'app', null, '**']);
-  const edge = budgetEdge(f, base, head, changes);
-  deepEqual(receipt.budget, edge);
-  for (const wrong of [{ ...edge, tree: receipt.base.tree }, { ...edge, changes: [['app', 20, 21]] }, { ...edge, changes: changes.slice(1) }]) {
-    signBudget(f, wrong); check('fail', base);
-  }
-  if (mixed) {
-    signBudget(f, { ...edge, changes: changes.filter(([kind]) => kind !== 'path') });
-    check('fail', base);
-  }
-  signBudget(f, edge);
-  const approved = messages(f.check(mixed ? 'fail' : 'pass', base));
-  doesNotMatch(approved, /^LOOSENED drops freshness /m);
-  if (mixed) {
-    doesNotMatch(approved, /^LOOSENED /m);
-    match(approved, /^NEW duplicateOwners\/overlapping_paths /m);
-  }
-});
 for (const signed of [false, true]) scenario('review new owned file: ' + signed, f => {
   const file = 'ci/agent-ci.yml', base = f.baseline();
   const head = f.commit('Own workflow', { [file]: 'on: push\n', [mapFile]: fixtureMap({ paths: [...appFields.paths, file], nonhandwritten: [file] }) });
   const edge = budgetEdge(f, base, head, [['nonhandwritten path', 'app', null, file], ['path', 'app', null, file]]);
   if (signed) signBudget(f, edge);
   deepEqual(f.check(signed ? 'pass' : 'fail', base).budget, edge);
-});
-scenario('freshness policy: stamp-only map', f => {
-  const policy = fixtureMap(privateUse), base = f.baseline({ [mapFile]: policy + fresh(row(appPage, main)) });
-  stamp(f, appPage); f.commit('Stamp only');
-  const { paths, base: before, candidate } = f.check('pass', base);
-  deepEqual([paths, before.totals.docs, candidate.totals.docs, before.totals.reachIns, candidate.totals.reachIns],
-    [[mapFile], 1, 0, 1, 1]);
-  f.alter(policy, fixtureMap(privateUse, { public: [...publicUse.uses, ...privateUse.uses] }));
-  f.commit('Expose the private name');
-  match(messages(f.check(1, base)), /^LOOSENED reachIns 1 -> 0 without changing implementation$/m);
 });
 const sameOwners = (receipt, owners) => deepEqual(Object.keys(receipt.deltas), owners.toSorted());
 const from = 'docs/from.md', qa = 'docs/qa/live-failure-context.md', readme = 'docs/README.md';
@@ -344,7 +256,7 @@ for (const [name, source, count, fault, activated] of [...syntax, ...resolution]
 });
 const fence = 'note: |-\n  ~~~', repeated = heading + '\n## Known limit\n', player = 'docs/interface/player.md';
 const docsFixtures = { ...fixtures, [player]: (title),
-  [mapFile]: fixtures[mapFile] + Array.from({ length: 25 }, (_, i) => component('extra' + i, { paths: ['extra' + i + '/**'], page: qa })).join(''),
+  [mapFile]: fixtures[mapFile] + Array.from({ length: 25 }, (_, i) => component('extra' + i, { paths: ['extra' + i + '/**'], page: projectPage })).join(''),
   ...Object.fromEntries(Array.from({ length: 5 }, (_, i) => ['docs/prior' + i + '.md', title + 'word '.repeat(61) + '\n'])) };
 const qaFragment = hash => title + link(qa.slice(5) + '#' + hash);
 const s8Cases = [
@@ -419,7 +331,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
 ]) scenario((ownership ? 'map-only ownership: ' : 'map loosening: ') + name, f => {
   f.edit({ [mapFile]: before, ...(sourceChange ? witness : {}) }); if (!sourceChange) f.expect(0, 'init');
   doesNotMatch(messages(f.check('unknown', undefined, { [mapFile]: after })), /^LOOSENED /m);
-  const base = f.baseline({ [mapFile]: before });
+  const base = f.baseline(stamped(f, { [mapFile]: before }));
   const checkMap = ref => {
     const receipt = f.check(ref ? (finding ? 'fail' : 'pass') : 'unknown', ref, ref ? undefined : { [mapFile]: after });
     if (finding) ok([finding].flat().every(item => receipt.diagnostics.includes('LOOSENED ' + item)), messages(receipt));
@@ -434,9 +346,9 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   }
   if (!ownership && !sourceChange) return;
   const changes = sourceChange ?? { [projectPage]: f.read(projectPage) + '\nUpdated notes.\n' };
-  if (ownership || before !== after) f.commit('Edit map and fixture', { [mapFile]: after, ...changes });
+  if (ownership || before !== after) f.commit('Edit map and fixture', stamped(f, { [mapFile]: after, ...changes }));
   const receipt = checkMap(base);
-  if (ownership) return f.review(base, Number(name === 'removes an empty component'), { [main]: 'const consolidated = true;\n' }, 'Change implementation');
+  if (ownership) return f.put(main, 'const consolidated = true;\n'), f.stamp(appPage), f.review(base, Number(name === 'removes an empty component'), {}, 'Change implementation');
   const { base: prior, candidate } = receipt;
   deepEqual([prior, candidate].map(snapshot => snapshot.totals.reachIns), [0, 0]);
   if (name !== 'transfer public name from store to app') return;
@@ -472,7 +384,7 @@ for (const [name, baseExtra, candidateExtra, omitDocs, counts, verdict, sizes] o
 ]) scenario('inventory: ' + name, f => {
   const maps = [baseExtra, candidateExtra].map((extra, index) => inventory(omitDocs ? 0 : 7 + index, extra));
   deepEqual(maps.map(inventorySize), sizes);
-  const receipt = f.review(f.baseline({ [mapFile]: maps[0] + '# Seeded\n' }), verdict, { [mapFile]: maps[1] + '# Adopted\n' }, 'Adopt inventory');
+  const receipt = f.review(f.baseline({ [mapFile]: maps[0] + '# Seeded\n', [projectPage]: projectTitle.replace('`project.read`', publicNames.map(name => '- `' + name + '`\n').join('')) }), verdict, { [mapFile]: maps[1] + '# Adopted\n' }, 'Adopt inventory');
   deepEqual([receipt.base, receipt.candidate].map(s => [s.totals.reachIns, s.useCoverage]), counts.map(count => [count, coverage(27)]));
   sameOwners(receipt, ['app', 'documentation', 'editing', 'diagnostics', 'project', ...numbered('owner', 22)]);
   if (verdict === 'fail') for (const key of extraKeys) match(messages(receipt), new RegExp('NEW reachIns/reach_in .*config:' + key));
@@ -499,19 +411,19 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   const initial = { old: 'original\n', ...(ambiguous && { duplicate: 'original\n' }) };
   const base = legacy ? f.commit('Legacy baseline', { ...initial, [mapFile]: map.replace(production + '\n', ''), [scoreFile]: '{"structure":1,"docs":0}\n' }) : f.baseline(initial);
   if (legacy) f.check('unknown', undefined, { [mapFile]: map });
-  const move = { old: null, new: bytes }, changes = followUp ? { [main]: 'follow-up\n' } : move;
+  const move = { old: null, new: bytes }, changes = followUp ? { 'src/next.js': 'follow-up\n' } : move;
   if (followUp) f.baseline(move);
   const output = messages(f.review(base, status, changes, 'Candidate')); if (status) match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
   doesNotMatch(output, /^REGRESSION /m);
 });
 scenario('an overrun cannot grow though the category count is equal', f => {
   const base = f.baseline({ [mapFile]: fixtureMap({ budget: 2 }), [main]: three });
-  deepEqual(f.review(base, 'fail', { [main]: three + 'four\n' }, 'Grow').diagnostics.slice(1), ['INCREASED structure/budget_overrun [["app"],"app"] 1 -> 2']);
+  deepEqual(f.review(base, 'fail', stamped(f, { [main]: three + 'four\n' }), 'Grow').diagnostics.slice(1), ['INCREASED structure/budget_overrun [["app"],"app"] 1 -> 2']);
 });
 for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their token ratio at merge' :
   'a clean merge can regress the test proportion absent on its branch', f => {
-  const spec = exempt ? 'src/vendor/*' : testFile, policy = fixtureMap({ tests: [spec], ...(exempt && { nonhandwritten: [main, spec] }) });
-  const base = f.baseline({ [mapFile]: policy, [main]: three, ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production tokens', { [main]: 'one\n' });
+  const spec = exempt ? 'src/vendor/*' : testFile, policy = fixtureMap({ tests: [spec], stamp: stampOf([[main, three]]), ...(exempt && { nonhandwritten: [main, spec] }) });
+  const base = f.baseline({ [mapFile]: policy, [main]: three, ...(exempt && { [spec]: '' }) }), target = f.commit('Reduce production tokens', stamped(f, { [main]: 'one\n' })), targetMap = f.read(mapFile);
   if (exempt) deepEqual(f.check(0, base).deltas.app, delta(0, -2));
   feature(f, base); f.review(base, 'pass', { [spec]: three, [mapFile]: policy + '# Test policy\n' }, 'Add tests');
   const fail = f.check('fail', target), unknown = f.check('unknown', 'missing-ref');
@@ -519,7 +431,7 @@ for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their
   f.git('merge', '--no-edit', target); const trees = f.git('rev-parse', target + '^{tree}', 'HEAD^{tree}').split('\n');
   f.put('.git/index', 'damaged index\n');
   deepEqual([[fail.base.tree, fail.candidate.tree], fail.checker, fail.base.map, fail.candidate.map, fail.paths],
-    [trees, checker, sha256(policy), sha256(f.read(mapFile)), [mapFile, spec]]);
+    [trees, checker, sha256(targetMap), sha256(f.read(mapFile)), [mapFile, spec]]);
   deepEqual(fail.deltas, { app: delta(exempt ? 0 : 3, 0, 3), project: delta() });
   deepEqual([fail.base.findings, fail.candidate.findings], [{}, {}]);
   deepEqual([fail.candidate.totals, unknown.base.totals, unknown.paths], [zero, null, null]);
@@ -547,7 +459,7 @@ scenario('Action: new branch uses the merge base with the default branch', f => 
 const ownedCharge = async bytes => await charge('toml', bytes) + await charge('markdown', appBody) + await charge('markdown', projectDoc('[App](app.md#features)\n'));
 const seed = async (app = {}, spare = 0, owner = 'app') => {
   const project = { layer: app.layer };
-  return fixtureMap({ budget: 3, ...app }, { ...project, budget: await ownedCharge(fixtureMap(app, project)) + spare }, [owner]);
+  return fixtureMap({ budget: 3, stamp: stampOf([[main, three]]), ...app }, { ...project, budget: await ownedCharge(fixtureMap(app, project)) + spare }, [owner]);
 };
 const policy = async (f, base, outcome, app) => f.review(base, outcome, { [mapFile]: await seed(app) }, 'Adopt policy'), survey = { [mapFile]: null, [main]: three, 'old.txt': 'Unowned\n' };
 const adoption = (name, run) => scenario('adoption: ' + name, f => run(f, f.commit('Survey', survey)));
@@ -564,7 +476,7 @@ for (const physical of [false, true]) for (const cap of [2, 3, 4]) for (const si
     if (signed) match(messages(receipt), /^Hull-Budget: /m);
     if (!fits) return match(messages(receipt), cap > 3 ? /budget requires signed review/ : physical ? /production budget contract app/ : /ADOPTION charge exceeds budget app/);
     const within = three + (cap === 4 ? 'fourth\n' : '');
-    f.review(head, 'pass', { [main]: within, [projectPage]: projectDoc('[Application](app.md#features)\n') }, 'Stay within cap');
+    f.review(head, 'pass', stamped(f, { [main]: within, [projectPage]: projectDoc('[Application](app.md#features)\n') }), 'Stay within cap');
     match(messages(f.review(head, 'fail', { [main]: within + 'extra\n' }, 'Cross cap')), /^NEW structure\/budget_overrun /m);
   });
 const newUnmapped = /^NEW structure\/unmapped_file \[\[\],"new\.txt"\] 0 -> 1$/m;
@@ -657,8 +569,9 @@ test('init contract: malformed map exception is documented', () => {
   match(source('../skill/SKILL.md'), /A malformed map fails validation before the score is written\./); match(scorerSource, /\/\/ .*A malformed map fails validation before the baseline write\./);
 });
 scenario('outside consumer installs Hull from the template', f => {
-  f.baseline({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': scorerSource,
-    '.github/workflows/hull.yml': workflow, 'README.md': projectTitle, [appPage]: null, [projectPage]: null });
+  f.edit({ [mapFile]: source('../template/map.toml'), '.hull/hull.mjs': scorerSource,
+    '.github/workflows/hull.yml': workflow, 'README.md': projectTitle.replace('project.read', 'npm test'), [appPage]: null, [projectPage]: null });
+  f.stamp('README.md'); f.baseline();
   deepEqual(f.recorded(), { ...zero, components: 1, identities: {} });
   execFileSync(process.execPath, ['.hull/hull.mjs', 'check'], { cwd: f.root });
 });
@@ -871,7 +784,7 @@ for (const [name, parent, child, verdict, growth] of [
   ['production growth buys test room', ['one;', threeTests], [twoProduction, fourTests], 'pass'], ['an excess may shrink', ['one;', threeTests], ['one;', 'a;'], 'pass'],
 ]) scenario('test proportion: ' + name, f => {
   f.alter('tests = []', testsField);
-  const base = f.baseline({ [main]: parent[0], [testFile]: parent[1] }), receipt = f.review(base, verdict, { [main]: child[0], [testFile]: child[1] }, 'Change tests');
+  const base = f.baseline(stamped(f, { [main]: parent[0], [testFile]: parent[1] })), receipt = f.review(base, verdict, stamped(f, { [main]: child[0], [testFile]: child[1] }), 'Change tests');
   if (growth) ok(receipt.diagnostics.includes('REGRESSION test_proportion app ' + growth), messages(receipt));
   else doesNotMatch(messages(receipt), /test_proportion/);
 });
@@ -881,7 +794,7 @@ for (const [field, invalid] of [['testexcess', /invalid map fields for component
       match(messages(f.check('unknown', undefined, { [mapFile]: fixtureMap({ [field]: value }) })),
         index < 2 ? invalid : /unsupported map syntax/);
   });
-const excessMap = testexcess => fixtureMap({ tests: [testFile], testexcess });
+const excessMap = testexcess => fixtureMap({ tests: [testFile], testexcess, stamp: stampOf([[main, 'one;']]) });
 const excessBase = (f, ceiling, tests) => f.baseline({ [mapFile]: excessMap(ceiling), [main]: 'one;', [testFile]: tests });
 for (const [name, value, verdict, diagnostic, signed, ceiling, tests = threeTests] of [
   ['unsigned raise', 4, 'fail', /signed review/], ['signed raise', 4, 'pass', /^/, true],
@@ -891,7 +804,7 @@ for (const [name, value, verdict, diagnostic, signed, ceiling, tests = threeTest
 ]) scenario('test excess: ' + name, f => {
   const base = excessBase(f, ceiling, tests);
   const edits = diagnostic ? { [mapFile]: excessMap(value), [testFile]: fiveTests } : { [main]: twoProduction };
-  const head = f.commit('Change excess', edits);
+  const head = f.commit('Change excess', diagnostic ? edits : stamped(f, edits));
   if (signed) signBudget(f, budgetEdge(f, base, head, [['app', 'testexcess:2', 'testexcess:' + value]]));
   const output = messages(f.check(verdict, base));
   if (diagnostic) match(output, diagnostic);
@@ -924,7 +837,7 @@ for (const [name, edits, changes, before = down] of [
   if (before === mixed) f.review(base, 'pass', {
     [mapFile]: mixed.replace(/(\[components\.app\][\s\S]+)(\[components\.project\][\s\S]+)/, '$2$1'),
   }, 'Reorder');
-  const receipt = f.review(base, changes ? changes.length ? 'fail' : 'pass' : 'unknown', edits, 'Candidate');
+  const receipt = f.review(base, changes ? changes.length ? 'fail' : 'pass' : 'unknown', Object.hasOwn(edits, main) ? stamped(f, edits) : edits, 'Candidate');
   if (!changes) return match(messages(receipt), /missing layer/);
   if (!changes.length) return;
   deepEqual(receipt.budget.changes, changes);

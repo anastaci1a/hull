@@ -8,10 +8,11 @@ config = [".hull/map.toml#components", ".hull/map.toml#components.*.role",
   ".hull/map.toml#components.*.paths", ".hull/map.toml#components.*.production", ".hull/map.toml#components.*.tests",
   ".hull/map.toml#components.*.commands", ".hull/map.toml#components.*.config", ".hull/map.toml#components.*.names",
   ".hull/map.toml#components.*.deps", ".hull/map.toml#components.*.public", ".hull/map.toml#components.*.uses",
-  ".hull/map.toml#components.*.nonhandwritten", ".hull/map.toml#components.*.budget", ".hull/map.toml#components.*.productionbudget", ".hull/map.toml#components.*.testexcess", ".hull/map.toml#components.*.page", "env.HULL_REVIEW_KEY", "env.HULL_SHFMT", ".hull/map.toml#freshness"]
+  ".hull/map.toml#components.*.nonhandwritten", ".hull/map.toml#components.*.budget", ".hull/map.toml#components.*.productionbudget", ".hull/map.toml#components.*.testexcess", ".hull/map.toml#components.*.page", ".hull/map.toml#components.*.stamp", "env.HULL_REVIEW_KEY", "env.HULL_SHFMT"]
 deps = []
 public = ["command:node scorer/hull.mjs check", "command:node scorer/hull.mjs init", "command:node scorer/hull.mjs stamp"]
 uses = []
 budget = 18965 # Proposed unsigned budget in tokens: the measured use with the signed testexcess edge.
 testexcess = 4683
 page = "skill/SKILL.md"
+stamp = "f7815dace6025aafae9b39c01356850bacc026b58a47734dca7f2c41d4a5eb10"

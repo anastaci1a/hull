@@ -10,3 +10,4 @@ public = ["command:npm test"]
 uses = ["config:package.json#scripts.test"]
 budget = 20000
 page = "README.md"
+stamp = ""
