@@ -22,7 +22,7 @@ tree-sitter-jq/tree-sitter-jq.wasm 92a48381f8be8393d9b26e300a6541b4b8772f34be5b7
 // A pin digests the installed package holding its entry, and the entry its spec selects; a link inside it is refused.
 const pinned = spec => once(spec, () => {
   const name = spec.match(/^(@[^/]+\/)?[^/]+/)[0], refusal = 'unpinned dependency ' + spec + ': install it as Hull template/hull.yml does';
-  const installed = need.resolve.paths(spec).map(base => path.join(base, name)).find(file => fs.existsSync(file));
+  const installed = need.resolve.paths(spec).map(base => path.join(base, name)).find(fs.existsSync);
   assert(installed && fs.existsSync(path.join(installed, spec.slice(name.length + 1))), refusal);
   const root = fs.realpathSync(installed);
   const files = [], dirs = [''];
@@ -182,9 +182,10 @@ const parserOf = lang => once(lang, async () => {
 const babel = () => need(pinned('prettier/plugins/babel.js')).parsers, yaml = () => need(pinned('yaml'));
 const lexeme = /[\p{L}_][\p{L}\p{N}_]*|0[xX][\da-fA-F_]+|0[bBoO][\d_]+|(?:\d[\d_]*(?:\.\d[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d+)?|\p{N}+/gu;
 const escape = /\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F]{1,6})\}|u([\da-fA-F]{4})|U([\da-fA-F]{8}))|\\\r?\n/g;
+const validScalar = code => code <= 0x10ffff && (code < 0xd800 || code > 0xdfff);
 const named = (_, ...hex) => {
   const digits = hex.slice(0, 4).find(Boolean), code = parseInt(digits ?? '', 16);
-  return !digits ? '' : code <= 0x10ffff && (code < 0xd800 || code > 0xdfff) ? String.fromCodePoint(code) : ' ';
+  return !digits ? '' : validScalar(code) ? String.fromCodePoint(code) : ' ';
 };
 const payloadCost = (text, bytes = Buffer.byteLength(text)) => Math.max((text.match(lexeme) ?? []).length, Math.ceil(bytes / 16));
 const cost = (text, holes = 0) => payloadCost(String(text).replace(escape, named), Buffer.byteLength(text) - holes);
@@ -208,17 +209,18 @@ function rustLiteral(node) {
   const chunks = [];
   const simple = { n: '\n', r: '\r', t: '\t', 0: '\0', '"': '"', "'": "'", '\\': '\\' };
   const body = text.slice(start + 1, -1).replaceAll('\r\n', '\n');
-  for (const [part, hex, scalar, continuation, other] of body.matchAll(/[^\\]+|\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F_]+)\}|(\n[ \t\r\n]*)|([\s\S]))?/g)) {
+  for (const [part, hex, braced, continuation, other] of body.matchAll(/[^\\]+|\\(?:x([\da-fA-F]{2})|u\{([\da-fA-F_]+)\}|(\n[ \t\r\n]*)|([\s\S]))?/g)) {
     if (hex && bytes) chunks.push(Buffer.from([parseInt(hex, 16)]));
-    else if (hex || scalar) {
-      const code = parseInt((hex ?? scalar).replaceAll('_', ''), 16);
-      assert(code <= 0x10ffff && (code < 0xd800 || code > 0xdfff), 'invalid Rust Unicode scalar');
+    else if (hex || braced) {
+      const code = parseInt((hex ?? braced).replaceAll('_', ''), 16);
+      assert(validScalar(code), 'invalid Rust Unicode scalar');
       chunks.push(Buffer.from(String.fromCodePoint(code)));
     } else if (!continuation) chunks.push(Buffer.from(simple[other] ?? part));
   }
   const payload = Buffer.concat(chunks);
   return Math.max(1, payloadCost(payload.toString('utf8'), payload.length));
 }
+const parts = node => node.namedChildren.filter(child => !comment(child) && child.type !== 'concatenating_space');
 // Only same-type literal joins fold into one literal.
 function stringKind(node, lang) {
   if (textAtoms.has(node.type) && node.type !== 'quoted_key') {
@@ -228,17 +230,19 @@ function stringKind(node, lang) {
     }
     return lang === 'python' && /^[rbf]*b[rbf]*["']/i.test(node.text) ? 'bytes' : 'text';
   }
-  const kids = node.namedChildren.filter(child => !comment(child) && child.type !== 'concatenating_space');
+  const kids = parts(node);
   if (node.type === 'parenthesized_expression' || node.type === 'grouping') return kids.length === 1 ? stringKind(kids[0], lang) : undefined;
   if (!addition.has(node.type) || kids.length !== 2 || (node.type !== 'string_concat' && !node.children.some(child => !child.isNamed && child.type === '+'))) return;
   const [left, right] = kids.map(child => stringKind(child, lang));
   if (left === right) return left;
 }
+// A node's text with each hole replaced by NUL.
+const holed = (node, holes) => holes.reduceRight((text, hole) => text.slice(0, hole.startIndex - node.startIndex) + '\0' + text.slice(hole.endIndex - node.startIndex), node.text);
 // Static text of one literal with holes replaced by NUL, and its hole nodes.
 async function literal(node, lang, holes) {
-  if (node.type === 'concatenated_string' || node.type === 'parenthesized_expression' || node.type === 'grouping' || addition.has(node.type)) {
+  if (['concatenated_string', 'parenthesized_expression', 'grouping'].includes(node.type) || addition.has(node.type)) {
     let text = '';
-    for (const child of node.namedChildren) if (!comment(child) && child.type !== 'concatenating_space') text += await literal(child, lang, holes);
+    for (const child of parts(node)) text += await literal(child, lang, holes);
     return text;
   }
   const inner = node.namedChildren.filter(child => holeTypes.has(child.type));
@@ -247,8 +251,7 @@ async function literal(node, lang, holes) {
     const { type, value, quasis } = (await babel().babel.parse('(' + node.text + ')', {})).program.body[0].expression;
     return type === 'StringLiteral' ? value : quasis.map(quasi => quasi.value.cooked ?? quasi.value.raw).join('\0');
   }
-  let text = node.text;
-  for (const hole of [...inner].reverse()) text = text.slice(0, hole.startIndex - node.startIndex) + '\0' + text.slice(hole.endIndex - node.startIndex);
+  const text = holed(node, inner);
   if (lang === 'python') {
     const [, prefix, , body] = /^([A-Za-z]*)("""|'''|"|')([\s\S]*)\2$/.exec(text) ?? assert.fail(text);
     return /r/i.test(prefix) ? body : cdecode(body);
@@ -294,49 +297,43 @@ function bashCharge(source, root) {
     assert(file && fs.statSync(file, { throwIfNoEntry: false })?.isFile() && 'c31548693de6584e6164b7ed5fbb7b4a083f2d937ca94b4e0ddf59aa461a85e4 d903802e0ce3ecbc82b98512f55ba370b0d37a93f3f78de394f5b657052b33dd 6b67da16834a215cc8c565bfbcfaa0303809456d8cafad28cb2eeea35a88904d d9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea a93c1ed5be25ce9dd0fd62c4cf0af7453740d234725877b973e6c6a8c7598500 5f3fe3fa6a9f766e6a182ba79a94bef8afedafc57db0b1ad32b0f67fae971ba4 92c1ef0af344a10f2cefe3ce4bc6793ae8b3719ac08fc01802bbd8eae105e534 c8bda517ba1c640ce4a715c0fa665439ddbe4357ba5e9b77b0e51e70e2b9c94b'.includes(digestOf({ bytes: fs.readFileSync(file) })), 'unpinned dependency shfmt: set HULL_SHFMT to mvdan/sh v3.12.0');
     return path.resolve(file);
   });
-  const run = args => execFileSync(shfmt, args, { input: Buffer.from(source), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
   const offsets = new Map([[0, 0]]);
   let utf16 = 0, bytes = 0;
   for (const character of source) { utf16 += character.length; bytes += Buffer.byteLength(character); offsets.set(bytes, utf16); }
   const words = [], masks = [], empty = [], holes = [], span = node => [offsets.get(node.Pos.Offset), offsets.get(node.End.Offset)];
   function word(node) {
-    const [from, to] = span(node), live = [], texts = [];
+    const [from, to] = span(node), live = [];
     let current = '';
     const part = (piece, quoted) => {
-      if (piece.Type === 'Lit') {
-        const value = piece.Value ?? '';
-        current += quoted ? value.replace(/\\(["\\$\x60\n])/g, (_, c) => c === '\n' ? '' : c) : value.replace(/\\([\s\S])/g, (_, c) => c === '\n' ? '' : c);
-      } else if (piece.Type === 'SglQuoted') current += (piece.Dollar ? ansi(piece.Value ?? '') : undefined) ?? piece.Value ?? '';
+      if (piece.Type === 'Lit') current += (piece.Value ?? '').replace(quoted ? /\\(["\\$\x60\n])/g : /\\([\s\S])/g, (_, c) => c === '\n' ? '' : c);
+      else if (piece.Type === 'SglQuoted') current += (piece.Dollar ? ansi(piece.Value ?? '') : undefined) ?? piece.Value ?? '';
       else if (piece.Type === 'DblQuoted') for (const child of piece.Parts ?? []) part(child, true);
       else {
-        texts.push(current); current = '';
+        current += '\0';
         live.push(span(piece)); holes.push(span(piece)); collect(piece);
       }
     };
     for (const piece of node.Parts ?? []) part(piece, false);
-    texts.push(current);
     let cursor = from;
     for (const [start, end] of live) { masks.push([cursor, start]); cursor = end; }
     masks.push([cursor, to]);
-    words.push([from, to, lit(texts.join('\0'), live.length)]);
+    words.push([from, to, lit(current, live.length)]);
   }
   function collect(node, role) {
     if (!node || typeof node !== 'object') return;
-    if (Array.isArray(node)) return node.forEach(value => collect(value, role));
+    // Arrays and plain objects lack positions.
     if (!node.Pos || !node.End) return Object.values(node).forEach(value => collect(value, role));
     if (role === 'Hdoc') return;
     if (node.Parts || node.Type === 'Word') return word(node);
     if ((role === 'Assigns' || role === 'Args') && node.Name && !node.Naked && !node.Value && !node.Array) empty.push(span(node));
     for (const [key, value] of Object.entries(node)) collect(value, node.Hdoc && key === 'Word' ? 'Delimiter' : key);
   }
-  collect(JSON.parse(run(['-ln=bash', '--to-json'])));
+  collect(JSON.parse(execFileSync(shfmt, ['-ln=bash', '--to-json'], { input: Buffer.from(source), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })));
   const hide = spans(masks), units = [];
   function visit(node) {
     if (node.type === 'heredoc_body') {
       const quoted = /['"\\]/.test(node.parent.children.find(child => child.type === 'heredoc_start')?.text ?? '');
-      let text = node.text;
-      const inner = node.namedChildren.filter(child => child.type !== 'heredoc_content');
-      for (const child of [...inner].reverse()) text = text.slice(0, child.startIndex - node.startIndex) + '\0' + text.slice(child.endIndex - node.startIndex);
+      const inner = node.namedChildren.filter(child => child.type !== 'heredoc_content'), text = holed(node, inner);
       units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'), inner.length)]);
       inner.forEach(visit);
     } else if (node.childCount) node.children.forEach(visit);
@@ -363,12 +360,11 @@ function ansi(source) {
     else if (kind === 'x' && token.length > 2) chunks.push(Buffer.from([parseInt(token.slice(2), 16)]));
     else if ((kind === 'u' || kind === 'U') && token.length > 2) {
       const code = parseInt(token.slice(2), 16);
-      if (code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)) return;
+      if (!validScalar(code)) return;
       chunks.push(Buffer.from(String.fromCodePoint(code)));
     } else return;
   }
-  const bytes = Buffer.concat(chunks);
-  try { return bytes.includes(0) ? undefined : utf8.decode(bytes); } catch { return undefined; }
+  return textOf(Buffer.concat(chunks));
 }
 function yamlCharge(source, notes) {
   const { parseDocument, isAlias, isScalar, isMap, Lexer } = yaml(), document = parseDocument(source, { version: '1.2', schema: 'core', intAsBigInt: true });
@@ -389,7 +385,7 @@ export const charge = async (lang, source, recovery, notes = []) => Math.max(awa
 async function grammarCharge(lang, source, recovery, notes) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
-    entity[0] === '#' ? String.fromCodePoint(entity[1] === 'x' || entity[1] === 'X' ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
+    entity[0] === '#' ? String.fromCodePoint(/x/i.test(entity) ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
   if (lang === 'yaml') return yamlCharge(source, notes);
   if (lang === 'json') {
     JSON.parse(source);
@@ -430,12 +426,10 @@ async function price(files, components) {
     if (file === scoreFile || !owners.some(component => matches(component.paths, file))) continue;
     const source = entry.gitlink ?? textOf(entry.bytes ?? entry.link);
     if (source === null) assert(owners.some(component => component.nonhandwritten?.has(file)), 'refuse: non-text blob needs a nonhandwritten binding: ' + file);
-    const measurement = source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () => {
+    Object.assign(entry, source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () => {
       let recovered = false;
-      const tokens = await charge(entry.bytes ? language(file, source) : 'text', source, () => { recovered = true; });
-      return { tokens, recovered };
-    });
-    Object.assign(entry, measurement);
+      return { tokens: await charge(entry.bytes ? language(file, source) : 'text', source, () => { recovered = true; }), recovered };
+    }));
   }
 }
 function boundaries(entries, components, report) {
@@ -524,7 +518,7 @@ const markdownRefs = tokens => nodesOf(tokens).filter(({ type }) => type === 'li
 function references(source, body, whole) {
   const refs = markdownRefs(body);
   if (whole !== body) {
-    const group = tokens => Map.groupBy(tokens, ref => JSON.stringify(ref));
+    const group = tokens => Map.groupBy(tokens, JSON.stringify);
     const counts = group(refs);
     for (const [key, occurrences] of group(markdownRefs(whole))) refs.push(...occurrences.slice(counts.get(key)?.length ?? 0));
   }
@@ -693,7 +687,7 @@ function stampPages(destination, files, components, requested) {
   const digests = new Map(owners.map(([name, owner]) => [name, stampOf(files, owner)])), stampRow = new RegExp('^(stamp[ \\t]*=[ \\t]*)' + quoted);
   let name, stamped = 0;
   atomicWrite(destination, utf8.decode(files.get(mapFile).bytes).replace(/[^\n]+/g, line => {
-    name = /^\[components\.([a-z][a-z0-9_-]*)\]/.exec(line)?.[1] ?? name;
+    name = new RegExp('^' + section).exec(line)?.[1] ?? name;
     return digests.has(name) ? line.replace(stampRow, (_, prefix) => (stamped++, prefix + '"' + digests.get(name) + '"')) : line;
   }));
   assert.equal(stamped, digests.size, 'expected one stamp row per owner of ' + requested);
@@ -754,10 +748,8 @@ async function main(verb, tail, receipt) {
       JSON.stringify({ ...candidate.totals, identities: candidate.findings }, null, 2) + '\n');
   }
   if (!before) return;
-  receipt.deltas = Object.fromEntries([...union(previous, current)].sort().map(name => {
-    const before = previous.get(name) ?? {}, after = current.get(name) ?? {};
-    return [name, Object.fromEntries(['total', 'production', 'tests'].map(key => [key, (after[key] ?? 0) - (before[key] ?? 0)]))];
-  }));
+  receipt.deltas = Object.fromEntries([...union(previous, current)].sort().map(name =>
+    [name, Object.fromEntries(['total', 'production', 'tests'].map(key => [key, (current.get(name)?.[key] ?? 0) - (previous.get(name)?.[key] ?? 0)]))]));
   let verdict = 'pass';
   const fail = message => { record(message); verdict = 'fail'; };
   const policy = component => component?.budget ?? (component ? 'production:' + component.productionbudget : null);
@@ -805,7 +797,7 @@ async function main(verb, tail, receipt) {
     }
   }
   for (const [name, { production, tests, spare }] of current) {
-    const allowed = map.components[name].testexcess ?? excess(name);
+    const allowed = limit(name, map.components[name]);
     if (tests - production > allowed) fail('REGRESSION test_proportion ' + name + ' ' + allowed + ' -> ' + (tests - production));
     const cap = map.components[name].productionbudget;
     if (cap !== undefined && production > cap) fail('LOOSENED production budget contract ' + name);
