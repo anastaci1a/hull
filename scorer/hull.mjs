@@ -509,7 +509,7 @@ function structure(files, components, entries, ownersOf, add) {
   for (const [name, { budget, productionbudget }] of entries) {
     const charge = totals.get(name), { total, production } = charge;
     const used = budget === undefined ? production : total, limit = budget ?? productionbudget;
-    if ((charge.spare = limit - used) < 0) add('budget_overrun', name, used + ' tokens > ' + limit, [name]);
+    if ((charge.spare = limit - used) < 0) add('budget_overrun', name, used + ' tokens > ' + limit, [name], used - limit);
   }
   return totals;
 }
@@ -645,7 +645,7 @@ function checkLoosening(before, after, fail, files, moved) {
       checkCoverage(component.production, previous.production, name + ' adds production path ');
       checkCoverage(previous.tests, component.tests, name + ' drops test path ');
     }
-    for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) fail(name + ' adds nonhandwritten path ' + file);
+    for (const file of component.nonhandwritten ?? []) if (!previous?.nonhandwritten?.has(file)) review.push(['nonhandwritten path', name, null, file]);
     for (const glob of added(component.paths, previous?.paths ?? priorPaths)) review.push(['path', name, null, glob]);
   }
   const renamed = new Map([...moved].map(([next, old]) => [old, next]));
@@ -677,12 +677,12 @@ function measure(files, map, facts, repo, projection, moved = new Map(), record)
   const ownersOf = file => entries.filter(([, component]) => matches(component.paths, file)).map(([name]) => name);
   const totals = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
   const findings = Object.create(null);
-  const report = category => (kind, subject, detail, owners) => {
+  const report = category => (kind, subject, detail, owners, weight = 1) => {
     if (totals[category] !== null) totals[category]++;
     if (kind === 'unverified_coverage') totals.reachIns = null;
     const rule = category + '/' + kind, address = owners || category === 'docs' ? subject : moved.get(subject) ?? subject;
     const identity = rule + ' ' + JSON.stringify([owners ? [...new Set(owners)].sort() : ownersOf(subject), address]);
-    findings[identity] = (findings[identity] ?? 0) + 1;
+    findings[identity] = (findings[identity] ?? 0) + weight;
     record?.(rule, JSON.stringify(subject), detail ?? '');
   };
   boundaries(entries, map.components, report);
@@ -818,7 +818,7 @@ async function main(verb, tail, receipt) {
       if (budgets.length && (!adoption || map.ranked || current.values().some(owner => owner.spare) || budgets.some(([, , next]) => String(next).startsWith('testexcess:'))))
         fail('LOOSENED budget requires signed review');
       for (const [kind, subject, input, glob] of review) {
-        if (kind === 'path') fail('LOOSENED ' + subject + ' adds path ' + glob);
+        if (kind !== 'freshness') fail('LOOSENED ' + subject + ' adds ' + kind + ' ' + glob);
         else fail('LOOSENED drops freshness ' + (input === null ? 'row ' + subject : 'input ' + subject + ' ' + input));
       }
     }

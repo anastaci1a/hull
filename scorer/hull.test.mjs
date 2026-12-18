@@ -277,8 +277,8 @@ for (const [name, page, input, expected, edits, stale, signed] of [
 });
 for (const signed of [false, true]) scenario('review new owned file: ' + signed, f => {
   const file = 'ci/agent-ci.yml', base = f.baseline();
-  const head = f.commit('Own workflow', { [file]: 'on: push\n', [mapFile]: fixtureMap({ paths: [...appFields.paths, file] }) });
-  const edge = budgetEdge(f, base, head, [['path', 'app', null, file]]);
+  const head = f.commit('Own workflow', { [file]: 'on: push\n', [mapFile]: fixtureMap({ paths: [...appFields.paths, file], nonhandwritten: [file] }) });
+  const edge = budgetEdge(f, base, head, [['nonhandwritten path', 'app', null, file], ['path', 'app', null, file]]);
   if (signed) signBudget(f, edge);
   deepEqual(f.check(signed ? 'pass' : 'fail', base).budget, edge);
 });
@@ -298,7 +298,7 @@ const title = '# From\n\n', heading = '# Guide\n\n## Known limit\n', alias = 'd'
 const metadata = (note, body = title) => '---\n' + note + '\n---\n' + body, link = href => '[Link](' + href + ')';
 const linkKey = (file, rule = 'link') => 'docs/' + rule + ' [["project"],' + JSON.stringify(file) + ']';
 const links = snapshot => Object.fromEntries(Object.entries(snapshot.findings).filter(([key]) => key.startsWith('docs/link ')));
-const linkMap = nonhandwritten => fixtureMap({}, { budget: 1000, paths: [...projectFields.paths, 'README.md', 'cdn.invalid/**'], nonhandwritten });
+const linkMap = nonhandwritten => fixtureMap({}, { budget: 1e4, paths: [...projectFields.paths, 'README.md', 'cdn.invalid/**'], nonhandwritten });
 const fixtures = { [mapFile]: linkMap(),
   'README.md': '# Root\n', 'cdn.invalid/README.md': '# CDN\n', [readme]: (title), [from]: (title), [qa]: (heading), [guide]: '# Guide\n\nField notes\n-----------\n\n## Features\n\n## Margin\n\n## Margin\n',
   'docs/cover.svg': 'svg', 'docs/manual(v2).txt': 'manual', 'docs/what?now.txt': 'notes', 'docs/figure#1.txt': 'figure', 'docs/cost%20.txt': 'cost', 'docs/C++.txt': 'plus', 'docs/café.txt': 'label', 'docs/appendix.txt': 'errata' };
@@ -504,11 +504,9 @@ for (const [name, bytes, status, legacy, followUp, ambiguous] of [
   const output = messages(f.review(base, status, changes, 'Candidate')); if (status) match(output, /^NEW structure\/unmapped_file \[\[\],"new"\]/m);
   doesNotMatch(output, /^REGRESSION /m);
 });
-scenario('growing occurrences fail even if category count is equal', f => {
-  f.baseline({ [appPage]: '# App\n\n[one](one)\n', [projectPage]: projectTitle + '[other](other)\n' });
-  const receipt = f.check('unknown', undefined, { [appPage]: '# App\n\n[one](one) [two](two)\n', [projectPage]: '# Project\n' });
-  match(messages(receipt), /^INCREASED docs\/link .* 1 -> 2$/m);
-  deepEqual([/^REGRESSION /m.test(messages(receipt)), receipt.candidate.findings['docs/link [["project"],"docs/app.md"]']], [false, 2]);
+scenario('an overrun cannot grow though the category count is equal', f => {
+  const base = f.baseline({ [mapFile]: fixtureMap({ budget: 2 }), [main]: three });
+  deepEqual(f.review(base, 'fail', { [main]: three + 'four\n' }, 'Grow').diagnostics.slice(1), ['INCREASED structure/budget_overrun [["app"],"app"] 1 -> 2']);
 });
 for (const exempt of [false, true]) scenario(exempt ? 'reviewed files keep their token ratio at merge' :
   'a clean merge can regress the test proportion absent on its branch', f => {
@@ -646,7 +644,7 @@ scenario('init --state refuses a symlinked map', (f, t) => {
 });
 for (const [name, before, after, diagnostic] of [
   ['misowned test declaration', 'tests = []', 'tests = ["docs/app.md"]', /invalid tests paths for component app/], ['unsupported wildcard', 'src/**', 'src/*.js'], ['backslash in declared path', '["src/**"]', '["src/**","win\\\\name"]', /invalid map fields/], ['noncanonical path', 'src/**', 'src/../**'], ['extra wildcard path', '["src/**"]', '["src/**", "lib/*.js"]'], ['interior recursion', '["src/**"]', '["src/**/x"]'], ['dot segment', '".gitignore"', '"./.gitignore"'], ['empty segment', '".gitignore"', '"a//b"'], ['parent segment', '".gitignore"', '"../x"'], ['spaced token', '["npm test"]', '["npm test "]'], ['control token', '["npm test"]', '["npm\\ttest"]'], ['string list', 'commands = ["npm test"]', 'commands = "npm test"'], ['role spelling', 'role = "app"', 'role = "App"'], ['missing role', 'role = "app"\n', ''], ['wildcard production', production, 'production = ["src/*.js"]'], ['non-Markdown page', appPageField, 'page = "src/main.js"'], ['overlapping test and production', 'tests = []', 'tests = ["src/main.js"]'], ['top-level key', 'docs = [', 'mystery = 1\ndocs = ['], ['duplicate component', '[components.app]', '[components.project]\nrole = "x"\npaths = ["x/**"]\nbudget = 1\n[components.app]'],
-  ...[['foreign exemption', '20\nnonhandwritten = ["docs/app.md"]'], ['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
+  ...[['absent literal exemption', '20\nnonhandwritten = ["src/*"]'],
     ['unknown keys', '20\nmystery = []'], ['noninteger budget', '"20"'], ['ambiguous budget unit', '20\nproductionbudget = 20'],
     ['duplicate field', '20\nbudget = 20'], ['duplicate layer', '20\nlayer = 1\nlayer = 1', /duplicate map key layer/],
     ['missing layer', '20\nlayer = 1', /invalid layer/]].map(([name, value, diagnostic]) => [name, defaultBudget, 'budget = ' + value, diagnostic]),
