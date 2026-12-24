@@ -447,23 +447,25 @@ function boundaries(entries, components, report) {
   }
   for (const [name, owners] of claims) if (owners.size > 1 && !name.startsWith('name:'))
     duplicate('duplicate_' + name.split(':')[0], name, [...owners].join(', '), owners);
-  const unverified = (owner, detail) => issue('unverified_coverage', detail, undefined, [owner]);
+  // A reach-in is its caller and the name read. A config name drops its file unless another file claims the same text.
+  const short = name => name.replace(/^config:.*?#/, 'config:#');
   for (const [caller, component] of entries) {
-    for (const field of boundaryFields) if (!component[field]) unverified(caller, 'missing ' + field);
-    for (const dep of component.deps ?? []) {
-      if (!components[dep]) unverified(caller, 'unknown dependency ' + dep);
-      else if (component.layer < components[dep].layer) issue('upward_import', [caller, dep], undefined, [caller, dep]);
+    const { layer, deps, public: open, uses } = component, unverified = detail => issue('unverified_coverage', detail, undefined, [caller]);
+    for (const field of boundaryFields) if (!component[field]) unverified('missing ' + field);
+    for (const dep of deps ?? []) {
+      if (!components[dep]) unverified('unknown dependency ' + dep);
+      else if (layer < components[dep].layer) issue('upward_import', [caller, dep], undefined, [caller, dep]);
     }
-    for (const name of union(component.public, component.uses ?? [])) {
-      const owners = claims.get(name);
-      const owner = owners?.size === 1 && !name.startsWith('role:') && owners.values().next().value;
-      if (component.public?.has(name) && owner !== caller) unverified(caller, 'unowned public name ' + name);
-      if (!component.uses?.has(name)) continue;
-      component.uses.set(name, owner);
-      if (!owner) unverified(caller, 'unresolved use ' + name);
-      else if (caller !== owner && ((component.deps && !component.deps.has(owner)) ||
-        components[owner].public?.has(name) === false))
-        reach('reach_in', [caller, name], 'owner ' + owner, [caller, owner]);
+    for (const name of union(open, uses ?? [])) {
+      const [first, second] = name.startsWith('role:') ? [] : claims.get(name) ?? [], owner = !second && first;
+      if (open?.has(name) && owner !== caller) unverified('unowned public name ' + name);
+      if (!uses?.has(name)) continue;
+      uses.set(name, owner);
+      if (!owner) unverified('unresolved use ' + name);
+      else if (caller !== owner && (deps?.has(owner) === false || components[owner].public?.has(name) === false)) {
+        const [, twin] = claims.keys().filter(key => short(key) === short(name));
+        reach('reach_in', [caller, twin ? name : short(name)], 'owner ' + owner, [caller]);
+      }
     }
   }
 }
@@ -646,7 +648,7 @@ function moves(before, after) {
   const old = new Map(uniqueChanges(before, after));
   return new Map(uniqueChanges(after, before).filter(([id]) => old.has(id)).map(([id, file]) => [file, old.get(id)]));
 }
-function measure(files, map, facts, repo, projection, moved = new Map(), record) {
+function measure(files, map, facts, repo, projection, moved, record) {
   const entries = Object.keys(map.components).sort().map(name => [name, map.components[name]]);
   const ownersOf = file => entries.filter(([, component]) => matches(component.paths, file)).map(([name]) => name);
   const totals = { structure: 0, docs: 0, duplicateOwners: 0, reachIns: 0, components: entries.length };
@@ -654,8 +656,8 @@ function measure(files, map, facts, repo, projection, moved = new Map(), record)
   const report = category => (kind, subject, detail, owners, weight = 1) => {
     if (totals[category] !== null) totals[category]++;
     if (kind === 'unverified_coverage') totals.reachIns = null;
-    const rule = category + '/' + kind, address = owners || category === 'docs' ? subject : moved.get(subject) ?? subject;
-    const identity = rule + ' ' + JSON.stringify([owners ? [...new Set(owners)].sort() : ownersOf(subject), address]);
+    const rule = category + '/' + kind, address = owners || category === 'docs' ? subject : moved?.get(subject) ?? subject;
+    const identity = rule + ' ' + JSON.stringify([[...owners ?? ownersOf(subject)].sort(), address]);
     findings[identity] = (findings[identity] ?? 0) + weight;
     record?.(rule, JSON.stringify(subject), detail ?? '');
   };
@@ -809,7 +811,7 @@ async function main(verb, tail, receipt) {
       fail('LOOSENED use binding ' + JSON.stringify([caller, token, owner]));
   const touched = Object.keys(map.components).filter(name => receipt.paths.some(file => matches(map.components[name].paths, file)));
   for (const [identity, amount] of Object.entries(candidate.findings)) {
-    const split = identity.indexOf(' '), rule = identity.slice(0, split), [owners, subject] = JSON.parse(identity.slice(split + 1));
+    const [, rule, body] = /^(\S+) ([^]+)/.exec(identity), [owners, subject] = JSON.parse(body);
     // Upward imports, newly unmapped files on adoption, touched owners' page findings and changed pages' links and prose are gated at zero.
     const gated = rule === 'structure/upward_import' || adoption && rule === 'structure/unmapped_file' && !before.has(subject) ||
       rule.startsWith('docs/page_') && owners.some(owner => touched.includes(owner)) || /^docs\/(?:link|prose)$/.test(rule) && receipt.paths.includes(subject);
