@@ -53,7 +53,7 @@ An inherited gitlink pin delegates content review to the child repository. Any c
 
 Tests minus production tokens may not exceed the parent’s excess, and a new owner starts at zero. Comments are free up to the file's own visible code size: each file pays the larger of its code, its comments and its code bytes.
 
-Rust parse recovery records a finding and charges the file as text.
+Text a grammar cannot place is charged as text; Bash, YAML and JSON refuse instead.
 
 An owner's nonhandwritten list names exact regular files within its paths to leave its total charge, even non-text; other checks still apply. Add one only when the project owner names it, citing that in the map. Never request additions.
 

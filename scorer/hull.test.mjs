@@ -656,7 +656,7 @@ test('leaf charges', async () => {
     javascript: [
       [`eval(${JSON.stringify(program)});\n`, 151], [`new Function(${JSON.stringify(program)})();\n`, 152],
       [`require('child_process').execSync(${JSON.stringify('node -e ' + quotedProgram)});\n`, 155], [`require('child_process').spawnSync('node',[${JSON.stringify('--eval=' + program)}]);\n`, 155],
-      ['x;\n'], ['//\nx;\n', 1], ['const a = [];\n', 2],
+      ['x;\n'], ['const = ;\n', 2], ['//\nx;\n', 1], ['const a = [];\n', 2],
       [`x("${'abcdefgh'.repeat(10)}");\n`, 6],
       [`${'q'.repeat(160)};\n`, 11],
       ["`................${x}`; `a${x}b`; 'a'-'b'; f('a'/*c*/+'b')", 9],
@@ -722,6 +722,7 @@ test('leaf charges', async () => {
       ["m!('\\u{10_FFFF}');", 2],
       ["m!(\"a\\u{4_1}b\");", 2],
       ["m!(c\"a\\u{4__1_}b\");", 2],
+      ["fn {"],
       ["m!(\"aAb\");", 2],
       ["fn f(){\"a\"+\"b\";}", 4],
       ["m!(b'\\xFF');", 2],
@@ -742,6 +743,7 @@ test('leaf charges', async () => {
     ],
     kotlin: [
       [' '],
+      ['f { open() }', 3], ['/* one two */ f { open() } // three\n', 3],
       ['"""' + raw + '"""', 2],
       ["val a = \"\"\"raw\\n\"\"\"\nval b = \"x $y z\"\nval c = 1L + 0xFF", 14],
       ["\"a\"/*a\\U0000004a*/+\"000004a\\U0000004a\"\n\"\"\"$}${x}${x}${x}\"\"\"\n\"\"\".................\"\"\"\na=\"$x\"", 10],
@@ -864,22 +866,15 @@ scenario('non-text blobs need a nonhandwritten binding', f => {
   match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
   f.alter(projectPageField, 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
 });
-for (const [name, file, source, message, tokens] of [['parse recovery', 'src/bad.js', 'const = ;\n', /refuse: javascript parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
+for (const [name, file, source, message] of [['parse recovery', 'src/bad.sh', 'if\n', /refuse: bash parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
   ["Rust surrogate", "src/bad.rs", "m!('\\u{D_800}');", /invalid Rust Unicode scalar/],
   ["Rust out of range", "src/bad.rs", "m!(\"\\u{11_0000}\");", /invalid Rust Unicode scalar/],
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],
   ['YAML error and warning', 'docs/x.yml', '%\n', /yaml parse recovery/], ['invalid JSON', 'docs/x.json', '{"a": 1,}', /JSON/],
-  ...[["bad structure", "fn {", 1], ["leading underscore", "m!(\"\\u{_41}\");", 3], ["seven digits", "m!(\"\\u{1234567}\");", 3],
-    ["separator block", "macro_rules! m { ($($x:ident), /* one two three four */*) => {}; }", 8]].map(([name, source, tokens]) => [name, "src/bad.rs", source, /rust_parse_recovery/, tokens]),
 ])
-  scenario('invalid source: ' + name, async f => {
+  scenario('invalid source: ' + name, f => {
     f.put(file, source);
-    if (tokens === undefined) match(f.expect(1, 'init').stderr, message);
-    else {
-      match(f.expect(0, 'init').stdout, message);
-      deepEqual(f.recorded().identities, { ['structure/rust_parse_recovery [["app"],"' + file + '"]']: 1 });
-      equal(await charge('rust', source), tokens);
-    }
+    match(f.expect(1, 'init').stderr, message);
   });
 scenario('a shebang selects the grammar and the charge', f => {
   const list = '["", "", ""]\n', words = '"" "" ""\n';

@@ -262,6 +262,8 @@ async function literal(node, lang, holes) {
 }
 async function walk(node, lang) {
   if (comment(node)) return 0;
+  // Parse recovery keeps some tokens only as text of the ERROR node.
+  if (node.type === 'ERROR') return cost(holed(node, node.namedChildren).replace(/[\s\0]+/g, ' ').trim()) + await leaves(node, lang);
   if (lang === 'rust' && ['string_literal', 'raw_string_literal', 'char_literal'].includes(node.type)) return rustLiteral(node);
   if (textAtoms.has(node.type) || (lang !== 'rust' && addition.has(node.type) && stringKind(node, lang))) {
     const holes = [];
@@ -380,9 +382,9 @@ function yamlCharge(source, notes) {
   return (document.contents === null && !/^---/m.test(source) ? 0 : value(document.contents));
 }
 const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' };
-export const charge = async (lang, source, recovery, notes = []) => Math.max(await grammarCharge(lang, source, recovery, notes), cost(notes.join(' ')),
+export const charge = async (lang, source, notes = []) => Math.max(await grammarCharge(lang, source, notes), cost(notes.join(' ')),
   Math.ceil(notes.reduce((bytes, note) => bytes - Buffer.byteLength(note), Buffer.byteLength(source)) / 16));
-async function grammarCharge(lang, source, recovery, notes) {
+async function grammarCharge(lang, source, notes) {
   if (lang === 'text') return cost(source);
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(/x/i.test(entity) ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
@@ -395,14 +397,11 @@ async function grammarCharge(lang, source, recovery, notes) {
   }
   const tree = (await parserOf(lang)).parse(source);
   try {
-    if (lang === 'rust' && tree.rootNode.hasError) {
-      recovery?.();
-      return cost(source);
-    }
-    assert(!tree.rootNode.hasError, 'refuse: ' + lang + ' parse recovery');
     const find = node => comment(node) ? notes.push(node.text) : node.children.forEach(find);
     find(tree.rootNode);
-    return lang === 'bash' ? bashCharge(source, tree.rootNode) : await walk(tree.rootNode, lang);
+    if (lang !== 'bash') return await walk(tree.rootNode, lang);
+    assert(!tree.rootNode.hasError, 'refuse: bash parse recovery');
+    return bashCharge(source, tree.rootNode);
   } finally { tree.delete(); }
 }
 const grammarOf = new Map(Object.entries({ sh: 'bash', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jq: 'jq', py: 'python', yaml: 'yaml', yml: 'yaml',
@@ -426,10 +425,8 @@ async function price(files, components) {
     if (file === scoreFile || !owners.some(component => matches(component.paths, file))) continue;
     const source = entry.gitlink ?? textOf(entry.bytes ?? entry.link);
     if (source === null) assert(owners.some(component => component.nonhandwritten?.has(file)), 'refuse: non-text blob needs a nonhandwritten binding: ' + file);
-    Object.assign(entry, source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () => {
-      let recovered = false;
-      return { tokens: await charge(entry.bytes ? language(file, source) : 'text', source, () => { recovered = true; }), recovered };
-    }));
+    Object.assign(entry, source === null ? { tokens: 0 } : await once(JSON.stringify([file, contentId(entry)]), async () =>
+      ({ tokens: await charge(entry.bytes ? language(file, source) : 'text', source) })));
   }
 }
 function boundaries(entries, components, report) {
@@ -473,13 +470,12 @@ function boundaries(entries, components, report) {
 function structure(files, components, entries, ownersOf, add) {
   const totals = new Map(entries.map(([name]) => [name, { total: 0, production: 0, tests: 0 }]));
   for (const [file, entry] of files) {
-    const { tokens, recovered } = entry, owners = ownersOf(file);
+    const { tokens } = entry, owners = ownersOf(file);
     const [layer, other] = new Set(owners.map(name => components[name].layer));
     entry.layer = other === undefined ? layer ?? null : owners.join();
     if (!owners.length) add('unmapped_file', file);
     if (owners.length > 1) add('duplicate_path', file, owners.join(', '));
     if (!owners.length || tokens === undefined) continue;
-    if (recovered) add('rust_parse_recovery', file, 'charged as text');
     for (const name of owners) {
       const { production, tests } = components[name], counts = totals.get(name);
       const isProduction = matches(production, file), isTest = matches(tests, file);
