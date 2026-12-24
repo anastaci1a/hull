@@ -1,4 +1,4 @@
-import { deepEqual, doesNotMatch, equal, ifError, match, ok } from 'node:assert/strict';
+import { deepEqual, doesNotMatch, equal, ifError, match, ok, rejects } from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import fs from 'node:fs';
@@ -661,6 +661,12 @@ test('code hidden in comments costs as plain code', async () => {
     ['python', '#!!', 'me = __file__\nexec(open(me).read()[3:])', 'import inspect, sys\nexec(inspect.getsource(sys.modules[__name__])[3:])']])
     for (const row of rows) equal(await charge(lang, row + script.replace(/^|; /g, '\n' + mark) + '\n'), 100, row);
 });
+test('bash text that shfmt calls a comment is refused', async () => {
+  for (const start of ['$(a)', '\x60a\x60', '$((1))', '$[1]', '<(a)', 'a=(b)', '@(a)', "$'a'", '(a)', '$(a)\\\n', 'a$\\\n', 'a=([1]=#\n)\n', '(\\\n(1 #\n))\n', '@(\\) #)\n',
+    'a <<A;a # \\\n#\nA\n', 'a <<\\\n-A\n-A\n#\nA\n', 'a <<@(A)\n\n#\n@(A)\n', 'a <<"A"b\n$(#\n)\nAb\n', "a <<$'\\x41'\n\\x41\n#\nA\n", 'a <<-A\na\\\n\tA\n#\nA\n',
+    '[[ a =~ ($ ]] #)) ]]\n', '"${x#<(}" #" "\n: ")}"\n', 'a <((b) #"\n)\n', 'coproc b[\n#\n]=1\n', 'time -- b[ #\n]=1\n', "\x60a <<A\x60\n'\nA\n"])
+    await rejects(charge('bash', start + '#; b'), /refuse: bash (?!parse)/, start);
+});
 test('leaf charges', async () => {
   const raw = '...............\\U00110000';
   const rows = {
@@ -684,13 +690,16 @@ test('leaf charges', async () => {
       ["'" + raw + "'", 2],
       ["cat ${a//} <<!\n...........\\\n\\\\.\\\\\\x4\\\n1\n!\n\".............\\\\\\\\\\\n\\\nx41\" a\\\\\\\n\\\\\\\nb $?${#}\n", 14],
       ["echo $'...............\\\\x21' # note here\n", 3],
-      ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 27],
-      ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 20],
+      ["X= f \"a\\qb\" $'a\\0b' `` $'\\U00110000' $'abc def\\q' $'\\xff'\necho $((a[n+1]))\ncat <<END\nxxxxxxxxxxxxxx\\$\nEND\n", 25],
+      ["$'a\\uE000b'\nt<<END\na${x}b\nEND\n\"\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\$(f)\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\\"\n$'qqqqqqqqqqqqqqqq\\x4'\n\\U0000041\\U00000041\n$'1\\111'\n1''", 18],
       ["$'a\\U0010FFFFb'\nt<<'END'\nqqqqqqqqqqqqqq\\`\nEND\n1.5_$''\n$'a\\x4A'\"\\xAb\"\nlocal y\n#c _\nf(){ \"\";}\n$'1\\uD8001'\n$'\\u041\\\\1'\nt<<END\nqqqqqqqqqqqqqq\\`\nEND\n$'a\\u4b'\"\\u04ab\"\nA=()\nt<<END\n$z)a b\nEND\n$'\\u'\n\"0\\0\"", 31],
       ["local y=\n😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀$'\\q'\n$'\\11\\11'\n$'a\\U4b'\n$'a\\x4b'\n$'f\\xfff'\n$'😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀'\n\"qqqqqqqqqqqqqqq\\\"\"\n\"qqqqqqqqqqqqqqq\\$\"\n$'qqqqqqqqqqqqqqqq\\''\n$'qqqqqqqqqqqqqqqq\\?'", 22],
       ["o\\ \\ \\ \\ \\ \\ \\ \\ \n'1\\1'\n$'\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\\\n'\n$'a\\bb'\n$'a\\Eb'\n$'a\\vb'\n\"x\\x\"\n$'a\\\\\\f\\nb\\\\\\tc\\\\\\nd\\\\\\r\\ne'\n$'aaaaaaaaaaaaaaaa\\a'\n$'eeeeeeeeeeeeeeee\\e'", 20],
       ["$'qqqqqqqqqqqqqqqq\\\"'\n$'a\\uDFFFb'\n$'qqqqqqqqqqqqqqqq\\u4'\n$'1\\4\\U1F600'\n\"q$(f)q\"\nt<<\"END\"\nqqqqqqqqqqqqqq\\`\nEND\nt<<\\END\nqqqqqqqqqqqqqq\\`\nEND\nt<<END\nqqqqqqqqqqqqqqqq\\\\\nEND\nt<<END\nqqqqqqqqqqqqq\\\n  \nEND", 29],
       ["#!/bin/sh\n[[ a ]]\n\nt<<END\nqqqqqqqqqqqqqqq\\`\nEND", 6],
+      ...['', ' # a note'].map(note => ['echo ${x:+|$y} $((10#$n))' + note + '\n', 8]), ['a=$b/$c.d\n', 4], ['[[ -f @(a|b) ]]\n', 4],
+      ['bash <<A <<B\n1\nA\n# one two three\nB\n', 9],
+      ['#a\na\t#a\na;#a\na&#a\na|#a\n(#a\na) \\\n#a\n', 7], ['a\r#a a a\n', 4],
     ],
     text: [
       [program + '\n', 150], [script.replaceAll('; ', '\n') + '\n', 100],
@@ -877,7 +886,7 @@ scenario('non-text blobs need a nonhandwritten binding', f => {
   match(f.expect(1, 'init').stderr, /refuse: non-text blob needs a nonhandwritten binding: docs\/blob\.bin/);
   f.alter(projectPageField, 'nonhandwritten = ["docs/blob.bin"]\npage = "docs/project.md"'); f.expect(0, 'init');
 });
-for (const [name, file, source, message] of [['parse recovery', 'src/bad.sh', 'if\n', /refuse: bash parse recovery/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
+for (const [name, file, source, message] of [['Bash error', 'src/bad.sh', 'if\n', /refuse: bash parse error: .* must be followed by "then"/], ['extension against shebang', 'src/x.js', '#!/bin/bash\necho hi\n', /extension and shebang disagree: src\/x\.js/],
   ["Rust surrogate", "src/bad.rs", "m!('\\u{D_800}');", /invalid Rust Unicode scalar/],
   ["Rust out of range", "src/bad.rs", "m!(\"\\u{11_0000}\");", /invalid Rust Unicode scalar/],
   ['YAML recovery', 'docs/x.yml', 'a: [1\n', /yaml parse recovery/], ['YAML warning', 'docs/x.yml', 'a: !x b\n', /yaml parse recovery/],

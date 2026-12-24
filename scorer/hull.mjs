@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID, verify } from 'node:crypto';
 import { createRequire } from 'node:module';
 const digestOf = file => file.digest ??= createHash('sha256').update(file.bytes).digest('hex');
@@ -12,7 +12,6 @@ web-tree-sitter 466a0bb3dc12bee79b4ba7ac22b615b4e651ee68f9c8065ba0ed5852a6b87d76
 yaml 847080e4565607db17e765fbc7c41c738fb92e25283bcd2e647e1c3e341ab2ba
 prettier/plugins/babel.js 5de15e08a4d2d0897d64b8895d0fc1c3c11ed0cf454d6edfcdeda59275669bfa
 @lumis-sh/wasm-javascript/tree-sitter-javascript.wasm ec8cceda8d6fb9078ab0dcf5ca2198646d9df3db9df086647e8d0a67929aa16e
-@lumis-sh/wasm-bash/tree-sitter-bash.wasm 41ed9faa206f7e09071023eb19c588a2b6c4d197d3307b817e71b5d99717a16f
 @lumis-sh/wasm-kotlin/tree-sitter-kotlin.wasm 6f5e62178104436402ed7b65f9df01a57bea4af6a83200a17f5fa2e10515b05e
 @lumis-sh/wasm-python/tree-sitter-python.wasm 848b5c3f0603eb3f73d5dce7e7d007b78189e5693f67eb49a7c43a9a6160706b
 @lumis-sh/wasm-toml/tree-sitter-toml.wasm 06a95df7228e3af389b9963d611556fc591dccd63adb275a6177beff89681332
@@ -278,78 +277,69 @@ async function walk(node, lang) {
   return leaves(node, lang);
 }
 const leaves = async (node, lang) => { let total = 0; for (const child of node.children) total += await walk(child, lang); return total; };
-const spans = pairs => {
-  const merged = [];
-  for (const [start, end] of pairs.sort((a, b) => a[0] - b[0] || b[1] - a[1])) {
-    if (end <= start) continue;
-    if (merged.length && start <= merged.at(-1)[1]) merged.at(-1)[1] = Math.max(merged.at(-1)[1], end); else merged.push([start, end]);
-  }
-  return merged;
-};
-const after = (sorted, at) => {
-  let low = 0, high = sorted.length;
-  while (low < high) { const mid = (low + high) >> 1; if (sorted[mid][0] <= at) low = mid + 1; else high = mid; }
-  return low;
-};
-const covers = (merged, start, end) => { const found = after(merged, start); return found > 0 && start < merged[found - 1][1] && end <= merged[found - 1][1]; };
-// Bash: shfmt's tree names the words, so quoting and escaping cannot move a word boundary. Tree-sitter's named leaves cover the rest.
-function bashCharge(source, root) {
+// Bash: shfmt's tree alone names every literal, so what it parses is charged and what it rejects is refused.
+// Where shfmt and bash disagree on what a comment is, the file is refused: bash could run the text.
+function bashCharge(source, notes) {
   const shfmt = once('shfmt', () => {
     const file = process.env.HULL_SHFMT;
     assert(file && fs.statSync(file, { throwIfNoEntry: false })?.isFile() && 'c31548693de6584e6164b7ed5fbb7b4a083f2d937ca94b4e0ddf59aa461a85e4 d903802e0ce3ecbc82b98512f55ba370b0d37a93f3f78de394f5b657052b33dd 6b67da16834a215cc8c565bfbcfaa0303809456d8cafad28cb2eeea35a88904d d9fbb2a9c33d13f47e7618cf362a914d029d02a6df124064fff04fd688a745ea a93c1ed5be25ce9dd0fd62c4cf0af7453740d234725877b973e6c6a8c7598500 5f3fe3fa6a9f766e6a182ba79a94bef8afedafc57db0b1ad32b0f67fae971ba4 92c1ef0af344a10f2cefe3ce4bc6793ae8b3719ac08fc01802bbd8eae105e534 c8bda517ba1c640ce4a715c0fa665439ddbe4357ba5e9b77b0e51e70e2b9c94b'.includes(digestOf({ bytes: fs.readFileSync(file) })), 'unpinned dependency shfmt: set HULL_SHFMT to mvdan/sh v3.12.0');
     return path.resolve(file);
   });
-  const offsets = new Map([[0, 0]]);
-  let utf16 = 0, bytes = 0;
-  for (const character of source) { utf16 += character.length; bytes += Buffer.byteLength(character); offsets.set(bytes, utf16); }
-  const words = [], masks = [], empty = [], holes = [], span = node => [offsets.get(node.Pos.Offset), offsets.get(node.End.Offset)];
-  function word(node) {
-    const [from, to] = span(node), live = [];
-    let current = '';
-    const part = (piece, quoted) => {
-      if (piece.Type === 'Lit') current += (piece.Value ?? '').replace(quoted ? /\\(["\\$\x60\n])/g : /\\([\s\S])/g, (_, c) => c === '\n' ? '' : c);
+  // Bash keeps a carriage return in its word, shfmt drops it.
+  source = source.replaceAll('\r', '\x01');
+  const raw = Buffer.from(source).toString('latin1'), slice = node => raw.slice(node.Pos.Offset, node.End.Offset);
+  const same = (ok, node) => ok || assert.fail('refuse: bash may read this differently: line ' + node.Pos.Line + ': ' + slice(node));
+  let total = 0;
+  function word(node, escapes) {
+    let current = '', holes = 0;
+    const part = (piece, escapes) => {
+      if (piece.Type === 'Lit') current += (piece.Value ?? '').replace(escapes, (_, c) => c === '\n' ? '' : c);
       else if (piece.Type === 'SglQuoted') current += (piece.Dollar ? ansi(piece.Value ?? '') : undefined) ?? piece.Value ?? '';
-      else if (piece.Type === 'DblQuoted') for (const child of piece.Parts ?? []) part(child, true);
+      else if (piece.Type === 'DblQuoted') for (const child of piece.Parts ?? []) part(child, /\\(["\\$\x60\n])/g);
       else {
-        current += '\0';
-        live.push(span(piece)); holes.push(span(piece)); collect(piece);
+        const before = total;
+        current += '\0'; holes++; collect(piece);
+        // An expansion that names nothing, such as an empty substitution, counts one token.
+        if (total === before) total++;
       }
     };
-    for (const piece of node.Parts ?? []) part(piece, false);
-    let cursor = from;
-    for (const [start, end] of live) { masks.push([cursor, start]); cursor = end; }
-    masks.push([cursor, to]);
-    words.push([from, to, lit(current, live.length)]);
+    for (const piece of node.Parts) part(piece, escapes);
+    total += lit(current, holes);
   }
-  function collect(node, role) {
+  function collect(node) {
     if (!node || typeof node !== 'object') return;
-    // Arrays and plain objects lack positions.
-    if (!node.Pos || !node.End) return Object.values(node).forEach(value => collect(value, role));
-    if (role === 'Hdoc') return;
-    if (node.Parts || node.Type === 'Word') return word(node);
-    if ((role === 'Assigns' || role === 'Args') && node.Name && !node.Naked && !node.Value && !node.Array) empty.push(span(node));
-    for (const [key, value] of Object.entries(node)) collect(value, node.Hdoc && key === 'Word' ? 'Delimiter' : key);
+    if (node.Hash) {
+      assert(' \t\n;&|('.includes(raw.slice(0, node.Hash.Offset).replace(/(\\\n)+$/, '').at(-1) ?? ' '), 'refuse: bash needs a blank before the # of a comment: line ' + node.Hash.Line);
+      return notes.push('#' + (node.Text ?? ''));
+    }
+    if (node.Parts) return word(node, /\\([\s\S])/g);
+    // A literal outside a word is a name, a descriptor or a pattern; a declaration's own keyword (Variant) is free like any other.
+    if (node.ValueEnd) total += lit(node.Value ?? '');
+    // An empty assignment and a test operator that is a word, such as -f, count one token each.
+    if (node.Name && !node.Type && !node.Naked && !node.Value && !node.Array) total++;
+    if (/aryTest$/.test(node.Type) && raw[node.OpPos.Offset] === '-') total++;
+    // Quotes in an extended glob, a process substitution in an expansion, a subscript after coproc, a command after "time --".
+    same(!{ ExtGlob: /['"\\\x60]|\$\W/, ParamExp: /[<>]\(/, CoprocClause: /^[\w\s\\]*\w[\\\n]*\[/, CallExpr: /^-[\\\n]*-/, CmdSubst: /^\x60[^]*(?<!<)<<(?!<)/ }[node.Type]?.test(slice(node)), node);
+    // Bash reads a regex on to the end of its last group.
+    const regex = node.Type === 'BinaryTest' && node.Y.Parts?.map(part => part.Type === 'Lit' && part.Value.replace(/\\[^]/g, '')).join('');
+    same(!regex || regex.split('(').length === regex.split(')').length, node);
+    // Operators 61 and 62 open a heredoc. Its delimiter must be plain or wholly quoted, and not follow a line continuation.
+    const mark = !node.Type && [61, 62].includes(node.Op) && slice(node.Word);
+    same(!mark || /^['"\\]?[^'"\\$\x60\n(]+['"]?$/.test(mark) && !/^\t+$/.test(node.Hdoc?.Parts.slice(1).at(-1)?.Value), node.Word);
+    for (const [key, value] of Object.entries(node)) {
+      if (key === 'Hdoc') {
+        // The closing delimiter repeats the opening one; quoting it keeps the body raw.
+        collect(node.Word);
+        word(value, /^['"\\]/.test(mark) ? /(?!)/g : /\\([$\x60\\\n])/g);
+      } else if (key !== 'Variant') collect(value);
+    }
   }
-  collect(JSON.parse(execFileSync(shfmt, ['-ln=bash', '--to-json'], { input: Buffer.from(source), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })));
-  const hide = spans(masks), units = [];
-  function visit(node) {
-    if (node.type === 'heredoc_body') {
-      const quoted = /['"\\]/.test(node.parent.children.find(child => child.type === 'heredoc_start')?.text ?? '');
-      const inner = node.namedChildren.filter(child => child.type !== 'heredoc_content'), text = holed(node, inner);
-      units.push([node.startIndex, node.endIndex, lit(quoted ? text : text.replace(/\\\n/g, '').replace(/\\([$\x60\\])/g, '$1'), inner.length)]);
-      inner.forEach(visit);
-    } else if (node.childCount) node.children.forEach(visit);
-    else if (!comment(node) && node.isNamed && node.endIndex > node.startIndex && !covers(hide, node.startIndex, node.endIndex)) units.push([node.startIndex, node.endIndex, lit(node.text)]);
-  }
-  visit(root);
-  const all = [...units, ...words, ...empty.map(([from, to]) => [from, to, 1])];
-  // An anonymous-only expansion, such as an empty substitution, counts one token. The word itself may coincide with its hole.
-  const starts = all.map(([from, to]) => [from, to]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  const inside = (from, to) => {
-    for (let at = after(starts, from - 1); at < starts.length && starts[at][0] < to; at++) if (starts[at][1] <= to && (starts[at][0] > from || starts[at][1] < to)) return true;
-    return false;
-  };
-  return all.reduce((total, unit) => total + unit[2], 0) + holes.filter(([from, to]) => !inside(from, to)).length;
+  const { status, stdout, stderr, error } = spawnSync(shfmt, ['-ln=bash', '--to-json'], { input: source, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
+  assert.equal(status, 0, 'refuse: bash parse error: ' + (error ?? stderr));
+  collect(JSON.parse(stdout));
+  // A line continuation inside an operator or ending a comment after <<, and <((.
+  assert(!notes.length || !/[$<>]\\\n|[<>]\(\(|\((\\\n)+\(|<<(.|\\\n)*#.*\\\n/.test(source), 'refuse: bash may read a line continuation or <(( differently');
+  return total;
 }
 // Conservative UTF-8 decoder for Bash ANSI-C words: an ambiguous or non-UTF-8 escape yields nothing.
 function ansi(source) {
@@ -389,6 +379,7 @@ async function grammarCharge(lang, source, notes) {
   if (lang === 'markdown') return cost(source.replace(/\\([!-\/:-@\[-`{-~])/g, '$1').replace(/&(#x[\da-f]+|#\d+|[a-z]+);/gi, (match, entity) =>
     entity[0] === '#' ? String.fromCodePoint(/x/i.test(entity) ? parseInt(entity.slice(2), 16) : +entity.slice(1)) : entities[entity] ?? match));
   if (lang === 'yaml') return yamlCharge(source, notes);
+  if (lang === 'bash') return bashCharge(source, notes);
   if (lang === 'json') {
     JSON.parse(source);
     const total = node => node.type === 'ObjectExpression' ? node.properties.reduce((sum, pair) => sum + total(pair.key) + total(pair.value), 0)
@@ -399,9 +390,7 @@ async function grammarCharge(lang, source, notes) {
   try {
     const find = node => comment(node) ? notes.push(node.text) : node.children.forEach(find);
     find(tree.rootNode);
-    if (lang !== 'bash') return await walk(tree.rootNode, lang);
-    assert(!tree.rootNode.hasError, 'refuse: bash parse recovery');
-    return bashCharge(source, tree.rootNode);
+    return await walk(tree.rootNode, lang);
   } finally { tree.delete(); }
 }
 const grammarOf = new Map(Object.entries({ sh: 'bash', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jq: 'jq', py: 'python', yaml: 'yaml', yml: 'yaml',

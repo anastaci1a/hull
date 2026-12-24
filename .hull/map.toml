@@ -15,4 +15,4 @@ uses = []
 budget = 18965 # Proposed unsigned budget in tokens: the measured use with the signed testexcess edge.
 testexcess = 4683
 page = "skill/SKILL.md"
-stamp = "e3ee0f8a498f7f6deabc65c6b0e91e8c2a02f9ca6152e73b63635bb7ee0a510e"
+stamp = "5a1bb7fd796e83465a820b051cb695a0ff3b5fba1a74f518d83d188a7d31da34"
