@@ -59,7 +59,7 @@ An owner's nonhandwritten list names exact regular files within its paths to lea
 
 List qualified symbols in names. Prefix public and uses with command:, config:, or name:. Cross-owner uses require public names and direct dependencies. Review dynamic uses too. Receipts count all caller inventories as unchecked. Empty uses lists declare zero uses. Missing lists leave reach-ins unknown. Map-only edits must preserve each existing caller, token and resolved owner.
 
-Before changing code, inventory repeated logic, implement it once and use it everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Counts, including tokens over budget, must never increase. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Run init to record the score.
+Before changing code, inventory repeated logic, implement it once and use it everywhere, and replace narrower functions with similarly simple generalizations, moving callers and deleting originals. Finding counts, including tokens over budget, must never increase. Lowering duplicate owners, reach-ins or component count by map edit requires accepted production changes or baseline approval. Run init to record the score.
 
 Budget edits, wider ownership paths and nonhandwritten additions share one signed review, checking citations. Approve each added glob including its future matches.
 

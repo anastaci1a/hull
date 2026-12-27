@@ -345,7 +345,7 @@ for (const [name, before, after, finding, ownership, sourceChange] of [
   };
   if (!sourceChange) checkMap();
   if (name === 'raised budget') {
-    const head = f.commit('Raise owner limit'), { budget } = f.check(1, base);
+    const head = f.commit('Raise limits'), { budget } = f.check(1, base);
     deepEqual(budget, budgetEdge(f, base, head, [['app', 20, 21]]));
     signBudget(f, { ...budget, changes: [] }); f.check(1, base); for (const valid of [false, true]) { signBudget(f, budget, valid); f.check(valid ? 'pass' : 1, base); }
   }
@@ -407,12 +407,14 @@ for (const [name, before, after, added] of [
 for (const [name, before, after, category, counts, note] of [
   ['structure rises when docs fall', { [appPage]: '# App\n\n### Features\n' }, { [appPage]: appBody, stray: 'x\n' }, 'structure', '0 -> 1'], ['docs rises when structure falls', { stray: 'x\n' }, { stray: null, [projectPage]: projectTitle + '[Missing](missing.md)\n' }, 'docs', '0 -> 1'], ['structure rises from 1 to 2', { stray1: 'x\n' }, { stray2: 'x\n' }, 'structure', '1 -> 2'],
   ['docs rises from 1 to 2', { [appPage]: appBody + '[one](bad)\n' }, { [projectPage]: projectTitle + '[two](bad)\n' }, 'docs', '1 -> 2'], ['owned pages on both sides', { 'docs/orphan1.md': '# Orphan\n' }, { 'docs/orphan2.md': '# Orphan\n' }, 'docs', null],
-  ['duplicate owners rise as lines fall', { [main]: 'one\ntwo\n' }, { [main]: 'one\n', [mapFile]: fixtureMap({}, { role: 'app' }) }, 'duplicateOwners', '0 -> 1'], ['reach-ins rise', {}, { [mapFile]: map.replace(use(), use('write')) }, 'reachIns', '0 -> 1'], ['component count with Hull-New still ratchets', {}, { [mapFile]: map + future }, 'components', '2 -> 3', 'Hull-New: future Own isolated work'],
+  ['duplicate owners rise as lines fall', { [main]: 'one\ntwo\n' }, { [main]: 'one\n', [mapFile]: fixtureMap({}, { role: 'app' }) }, 'duplicateOwners', '0 -> 1'], ['reach-ins rise', {}, { [mapFile]: map.replace(use(), use('write')) }, 'reachIns', '0 -> 1'], ['owner added', {}, { [mapFile]: map + future }, 'components', null, 'Hull-New: future Own isolated work'],
 ]) scenario('ratchet: ' + name, f => {
-  const { base: prior, candidate, diagnostics } = f.review(f.baseline(before), counts ? 1 : 0, after, note && 'Propose ownership\n\n' + note);
-  deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? ['REGRESSION ' + category + ' ' + counts] : []);
+  const { base: prior, candidate, diagnostics, budget } = f.review(f.baseline(before), counts || note ? 1 : 0, after, note && 'Propose ownership\n\n' + note);
+  deepEqual(diagnostics.filter(line => line.startsWith('REGRESSION ')), counts ? [`REGRESSION ${category} ${counts}`] : []);
   if (!counts) deepEqual([prior.totals.docs, candidate.totals.docs], [0, 0]);
-  if (note) ok(diagnostics.includes('LOOSENED budget requires signed review'));
+  if (!note) return;
+  ok(diagnostics.includes('LOOSENED budget requires signed review'));
+  signBudget(f, budget); f.check('pass', 'HEAD^');
 });
 scenario('accepted removal advances the ratchet with a stale committed cache', f => {
   const base = f.baseline({ stray: 'bad\n' });

@@ -805,14 +805,14 @@ async function main(verb, tail, receipt) {
     const gated = rule === 'structure/upward_import' || adoption && rule === 'structure/unmapped_file' && !before.has(subject) ||
       rule.startsWith('docs/page_') && owners.some(owner => touched.includes(owner)) || /^docs\/(?:link|prose)$/.test(rule) && receipt.paths.includes(subject);
     const limit = gated ? 0 : (receipt.base.findings ?? candidate.findings)[identity] ?? 0;
-    if (amount > limit) fail((limit ? 'INCREASED ' : 'NEW ') + identity + ' ' + limit + ' -> ' + amount);
+    if (amount > limit) fail(`${limit ? 'INCREASED' : 'NEW'} ${identity} ${limit} -> ${amount}`);
   }
   for (const [category, value] of Object.entries(candidate.totals)) {
     const limit = (receipt.base.totals ?? candidate.totals)[category];
     if (value === null || limit === null) continue;
-    if (value > limit) fail('REGRESSION ' + category + ' ' + limit + ' -> ' + value);
-    if (mapOnly && value < limit && ['duplicateOwners', 'reachIns', 'components'].includes(category))
-      fail('LOOSENED ' + category + ' ' + limit + ' -> ' + value + ' without changing implementation');
+    const change = `${category} ${limit} -> ${value}`;
+    if (value > limit && category !== 'components') fail('REGRESSION ' + change);
+    if (mapOnly && value < limit && !['structure', 'docs'].includes(category)) fail('LOOSENED ' + change + ' without changing implementation');
   }
   if (!incomplete && candidate.tree && receipt.base.totals?.reachIns !== null && candidate.totals.reachIns !== null) receipt.verdict = verdict;
 }
